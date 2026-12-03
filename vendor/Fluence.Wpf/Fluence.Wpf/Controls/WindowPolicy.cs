@@ -34,6 +34,7 @@ using Fluence.Wpf.Helpers;
 using Fluence.Wpf.Native;
 using Windows.Win32;
 using Windows.Win32.Graphics.Dwm;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace Fluence.Wpf.Controls
 {
@@ -41,57 +42,11 @@ namespace Fluence.Wpf.Controls
     /// Pure-logic policy layer for <see cref="FluenceWindow"/>. All methods are stateless and
     /// side-effect-free so they can be unit tested without a window handle. The class maps the
     /// requested <see cref="WindowBackdropType"/> and OS capabilities to concrete DWM instructions and
-    /// WPF <see cref="WindowChrome"/> parameters, insulating the window code-behind from the
+    /// WPF <see cref="WindowChrome"/> adjustments, insulating the window code-behind from the
     /// capability-detection and downgrade rules.
     /// </summary>
     internal static class WindowPolicy
     {
-        /// <summary>
-        /// Constructs a canonical <see cref="WindowChrome"/> for a <see cref="FluenceWindow"/>.
-        /// The chrome is fixed regardless of backdrop or resize mode; per-state adjustments are
-        /// made afterward via <see cref="GetResizeBorderThickness"/> and
-        /// <see cref="GetGlassFrameThickness"/>.
-        /// </summary>
-        /// <remarks>
-        /// Parameter choices:
-        /// <list type="bullet">
-        ///   <item><term>CaptionHeight = 0</term><description>
-        ///     Routes all title-bar hits through <c language="csharp">WM_NCHITTEST</c> so the custom caption can
-        ///     distinguish drag, resize, snap, and button regions.
-        ///   </description></item>
-        ///   <item><term>GlassFrameThickness = -1</term><description>
-        ///     Extends DWM glass into the full client area; overridden per-window by
-        ///     <see cref="GetGlassFrameThickness"/> when no backdrop is active.
-        ///   </description></item>
-        ///   <item><term>ResizeBorderThickness = 4</term><description>
-        ///     Matches the WinUI 3 / .NET 10 WPF FluentWindow invisible hit margin.
-        ///   </description></item>
-        ///   <item><term>UseAeroCaptionButtons = false</term><description>
-        ///     Disables the native Aero caption buttons; Fluence renders its own.
-        ///   </description></item>
-        ///   <item><term>NonClientFrameEdges = None</term><description>
-        ///     Lets the client area extend into the caption strip.
-        ///   </description></item>
-        ///   <item><term>CornerRadius = 0</term><description>
-        ///     WPF-side rounding is off; rounded corners are driven by
-        ///     <c language="csharp">DWMWA_WINDOW_CORNER_PREFERENCE</c> to avoid clipping the DWM backdrop.
-        ///   </description></item>
-        /// </list>
-        /// </remarks>
-        /// <returns>A new <see cref="WindowChrome"/> with the canonical Fluence settings.</returns>
-        internal static WindowChrome CreateWindowChrome()
-        {
-            return new WindowChrome
-            {
-                CaptionHeight = 0,
-                CornerRadius = new CornerRadius(0),
-                GlassFrameThickness = new Thickness(-1),
-                ResizeBorderThickness = new Thickness(4),
-                UseAeroCaptionButtons = false,
-                NonClientFrameEdges = NonClientFrameEdges.None,
-            };
-        }
-
         /// <summary>
         /// Returns the <see cref="WindowChrome.GlassFrameThickness"/> appropriate for the given
         /// backdrop and shadow state.
@@ -198,14 +153,17 @@ namespace Fluence.Wpf.Controls
         /// </param>
         /// <param name="capabilities">The OS capability snapshot.</param>
         /// <param name="accentColor">The current system accent color.</param>
+        /// <param name="isHighContrast">Whether the resolved theme is high contrast.</param>
         /// <returns>A <see cref="FramePlan"/> describing the border to apply.</returns>
         internal static FramePlan BuildFramePlan(
             bool isActive,
             bool isAccentBorderEnabled,
             WindowCapabilities capabilities,
-            Color accentColor)
+            Color accentColor,
+            bool isHighContrast = false)
         {
-            string templateBorderBrushResourceKey = !isActive || !isAccentBorderEnabled
+            bool useAccentBorder = isActive && isAccentBorderEnabled && !isHighContrast;
+            string templateBorderBrushResourceKey = !useAccentBorder
                 ? "SurfaceStrokeColorDefaultBrush"
                 : "SystemAccentColorBrush";
 
@@ -214,7 +172,7 @@ namespace Fluence.Wpf.Controls
                 : new Thickness(1);
 
             uint dwmBorderColor = PInvoke.DWMWA_COLOR_DEFAULT;
-            if (capabilities.SupportsBorderColor && isActive && isAccentBorderEnabled)
+            if (capabilities.SupportsBorderColor && useAccentBorder)
             {
                 dwmBorderColor = NativeMethods.ColorToColorRef(accentColor);
             }
@@ -491,6 +449,49 @@ namespace Fluence.Wpf.Controls
         }
 
         /// <summary>
+        /// Returns whether the launching process asked for a startup show state other than a normal
+        /// show, such as a shortcut set to run maximized or minimized.
+        /// </summary>
+        /// <remarks>
+        /// Windows replaces the command of the first <c language="csharp">ShowWindow</c> call with the
+        /// <c language="csharp">STARTUPINFO</c> command only when that call passes
+        /// <c language="csharp">SW_SHOW</c>, <c language="csharp">SW_SHOWNORMAL</c>, or
+        /// <c language="csharp">SW_SHOWDEFAULT</c>. A window shown with deferred activation passes
+        /// <c language="csharp">SW_SHOWNA</c>, which Windows does not replace, so it would ignore the
+        /// request. A normal-show request needs no special handling.
+        /// </remarks>
+        /// <param name="startupShowCommand">
+        /// The startup show command from <see cref="NativeMethods.GetStartupShowCommand"/>, or
+        /// <see langword="null"/> when the launching process supplied none.
+        /// </param>
+        /// <returns><see langword="true"/> when the first window must be shown with an activating show command.</returns>
+        internal static bool IsStartupShowStateRequested(SHOW_WINDOW_CMD? startupShowCommand)
+        {
+            return startupShowCommand is { } command
+                && command is not (SHOW_WINDOW_CMD.SW_SHOWNORMAL or SHOW_WINDOW_CMD.SW_SHOW or SHOW_WINDOW_CMD.SW_SHOWDEFAULT);
+        }
+
+        /// <summary>
+        /// Decides whether <see cref="NativeMethods.TryTakeForeground(IntPtr)"/> attaches a worker thread's input
+        /// queue to the foreground thread's queue before retrying <c language="csharp">SetForegroundWindow</c>.
+        /// </summary>
+        /// <remarks>
+        /// Windows refuses <c language="csharp">SetForegroundWindow</c> from a process that is not the
+        /// foreground process, was not started by it, and has not received input. Sharing the
+        /// foreground thread's input queue grants that permission. Attaching is pointless when no
+        /// window has the foreground, impossible for the calling thread itself, and unsafe when the
+        /// foreground thread is not responding, because an attached thread shares that hang.
+        /// </remarks>
+        /// <param name="currentThreadId">The calling thread.</param>
+        /// <param name="foregroundThreadId">The thread that owns the foreground window, or 0 when there is none.</param>
+        /// <param name="foregroundIsHung"><see langword="true"/> when the foreground window is not responding.</param>
+        /// <returns><see langword="true"/> when the input queues should be attached for the retry.</returns>
+        internal static bool ShouldAttachForegroundThread(uint currentThreadId, uint foregroundThreadId, bool foregroundIsHung)
+        {
+            return foregroundThreadId != 0 && foregroundThreadId != currentThreadId && !foregroundIsHung;
+        }
+
+        /// <summary>
         /// Maps a <see cref="WindowCornerPreference"/> value to the corresponding
         /// <c language="csharp">DWMWCP_*</c> constant for <c language="csharp">DWMWA_WINDOW_CORNER_PREFERENCE</c>.
         /// </summary>
@@ -514,11 +515,11 @@ namespace Fluence.Wpf.Controls
         }
 
         /// <summary>
-        /// The effective backdrops for which <see cref="ShouldApplyContentLayerPreBlend"/> applies
-        /// the opaque pre-blend. Only <see cref="WindowBackdropType.Mica"/> was measured quantising client
-        /// alpha under <c language="csharp">DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO</c> flags <c language="text">0x4</c> (10 bpc,
-        /// advanced color off); see the KNOWN_ISSUES.md entry "Translucent layers over a DWM
-        /// backdrop lose alpha precision on a 10 bpc display". <see cref="WindowBackdropType.Tabbed"/> is
+        /// The backdrop types eligible for the opaque pre-blend before theme-specific exclusions.
+        /// Light <see cref="WindowBackdropType.Mica"/> was measured quantising client alpha under
+        /// <c language="csharp">DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO</c> flags <c language="text">0x4</c>
+        /// (10 bpc, advanced color off); see the KNOWN_ISSUES.md entry "Translucent layers over a
+        /// DWM backdrop lose alpha precision on a 10 bpc display". <see cref="WindowBackdropType.Tabbed"/> is
         /// included by inference, not measurement: it is the same DWM material family
         /// (<c language="csharp">DWMSBT_MAINWINDOW</c> and <c language="csharp">DWMSBT_TABBEDWINDOW</c>) as Mica, but it was
         /// measured only under flags <c language="text">0x7</c> (advanced color on), where it read full precision
@@ -535,16 +536,13 @@ namespace Fluence.Wpf.Controls
         /// content-layer color for the given effective backdrop, theme, and display color depth.
         /// </summary>
         /// <remarks>
-        /// Measured fact (KNOWN_ISSUES.md, "Translucent layers over a DWM backdrop lose alpha
-        /// precision on a 10 bpc display"): on a display path reporting
-        /// <c language="csharp">bitsPerColorChannel = 10</c> with advanced color <em>disabled</em>, DWM composites a
-        /// window's client alpha over a system backdrop with 2-bit alpha, so a translucent
-        /// content-layer token reads darker than it specifies. The same 10 bpc path with advanced
-        /// color <em>enabled</em> (measured by toggling the GPU driver's 10-bit pixel format
-        /// setting) was measured to composite at full precision, so the pre-blend must not apply
-        /// there. This method is pure: it takes the already-resolved backdrop, theme, and display
-        /// state and returns a value, so it can be unit tested without a window handle, a live
-        /// display, or DWM.
+        /// A historical Light Mica measurement on a 10 bpc path with advanced color disabled
+        /// showed 2-bit client alpha, so Light retains the opaque fallback. A later native capture
+        /// on this display path showed Dark Mica's translucent layer and card header tracking the
+        /// wallpaper-informed backdrop; the opaque plate hid that tint. Dark Mica therefore keeps
+        /// the canonical translucent brush. Tabbed retains its existing fallback pending its own
+        /// Dark measurement, and Acrylic remains excluded. This method is pure and can be tested
+        /// without a window handle, a live display, or DWM.
         /// </remarks>
         /// <param name="effectiveBackdrop">The backdrop that will actually be applied after capability downgrade (see <see cref="ResolveEffectiveBackdrop"/>).</param>
         /// <param name="resolvedTheme">The resolved application theme.</param>
@@ -552,8 +550,9 @@ namespace Fluence.Wpf.Controls
         /// <returns>
         ///   <see langword="false"/> when <paramref name="colorDepth"/> reports 8 bpc or fewer
         ///   (including unknown), advanced color is enabled, the theme is
-        ///   <see cref="ApplicationTheme.HighContrast"/>, or <paramref name="effectiveBackdrop"/> is
-        ///   not one of <see cref="PreBlendEligibleBackdrops"/>; otherwise <see langword="true"/>.
+        ///   <see cref="ApplicationTheme.HighContrast"/>, the theme is Dark with Mica, or
+        ///   <paramref name="effectiveBackdrop"/> is not one of <see cref="PreBlendEligibleBackdrops"/>;
+        ///   otherwise <see langword="true"/>.
         /// </returns>
         internal static bool ShouldApplyContentLayerPreBlend(
             WindowBackdropType effectiveBackdrop,
@@ -563,6 +562,7 @@ namespace Fluence.Wpf.Controls
             return colorDepth.BitsPerColorChannel > 8
                 && !colorDepth.AdvancedColorEnabled
                 && resolvedTheme is not ApplicationTheme.HighContrast
+                && !(resolvedTheme is ApplicationTheme.Dark && effectiveBackdrop is WindowBackdropType.Mica)
                 && Array.IndexOf(PreBlendEligibleBackdrops, effectiveBackdrop) >= 0;
         }
 
@@ -572,18 +572,20 @@ namespace Fluence.Wpf.Controls
         /// </summary>
         /// <remarks>
         /// <para>
-        /// Per AGENTS.md 4.2, WinUI 3 CommonStyles is the authority for visual tokens, and WinUI
-        /// already ships the pre-blended value this substitution needs:
+        /// Per AGENTS.md 4.2, WinUI 3 CommonStyles is the authority for visual tokens. The
+        /// substitution uses the opaque Mica Alt color role
         /// <c language="text">LayerOnMicaBaseAltFillColorTertiary</c> (<c language="text">#FFF9F9F9</c> Light,
         /// <c language="text">#FF2C2C2C</c> Dark). When <paramref name="canonicalPreBlend"/> is supplied (the caller
-        /// resolved that key), it is returned as-is. The straight-alpha composite of
+        /// resolved that key), it is returned as-is. This fixed color cannot carry Mica's
+        /// wallpaper-informed tint. The straight-alpha composite of
         /// <paramref name="layerFill"/> over <paramref name="solidBase"/> is only a fallback for a
         /// consumer whose theme dictionary does not define that key, computed per channel with the
         /// alpha forced to <c language="csharp">0xFF</c>
         /// (<c language="csharp">round(layerFill.A/255 * layerFill.channel + (1 - layerFill.A/255) * solidBase.channel)</c>,
         /// <see cref="MidpointRounding.AwayFromZero"/>); for the canonical Light tokens
-        /// (<c language="text">#80FFFFFF</c> over <c language="text">#FFF3F3F3</c>) it reproduces the same
-        /// <c language="text">#FFF9F9F9</c> the canonical key already carries.
+        /// (<c language="text">#80FFFFFF</c> over <c language="text">#FFF3F3F3</c>) it reproduces
+        /// <c language="text">#FFF9F9F9</c>. The Dark fixed role is not an exact composite over
+        /// <c language="text">SolidBackgroundFillColorBase</c>.
         /// </para>
         /// <para>
         /// The caller applies the result as the bottom-most layer of the affected control (see

@@ -1,4 +1,34 @@
-﻿function New-FluenceInputControl
+﻿<#
+Copyright (c) 2026, Dan Cunningham. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#>
+
+
+function New-FluenceInputControl
 {
     <#
     .SYNOPSIS
@@ -8,7 +38,9 @@
         rendered with Fluence controls and the seeded theme. Pre-seeds $State.Result[$Prompt.Name]
         with the prompt's DefaultValue and wires the control's change event to write the live value
         back into $State.Result so an untouched field still returns its default. Every handler uses
-        GetNewClosure so it captures the current $State and the control instance.
+        GetNewClosure so it captures the current $State and the control instance. Throws when the
+        prompt's InputType has no branch, so a type added to New-FluencePrompt without a control
+        fails instead of silently rendering as a TextBox.
     .PARAMETER Prompt
         A Fluence.Prompt object (see New-FluencePrompt).
     .PARAMETER State
@@ -331,9 +363,8 @@
             return $panel
         }
 
-        default
+        'Text'
         {
-            # Text (and any unmapped type) renders as a single-line TextBox.
             $ctl = [Fluence.Wpf.Controls.TextBox]::new()
             if ($null -ne $Prompt.DefaultValue)
             {
@@ -343,6 +374,13 @@
                 $State.Result[$name] = $ctl.Text
             }.GetNewClosure())
             return $ctl
+        }
+
+        default
+        {
+            # An input type New-FluencePrompt accepts but this switch does not map is a module defect.
+            # Fail loudly instead of rendering a TextBox that returns the wrong value type.
+            throw "New-FluenceInputControl has no control for InputType '$($Prompt.InputType)'. Add a branch for it."
         }
     }
 }

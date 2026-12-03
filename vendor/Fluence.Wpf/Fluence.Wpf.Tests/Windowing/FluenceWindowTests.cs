@@ -733,8 +733,17 @@ namespace Fluence.Wpf.Tests.Windowing
 
                     Assert.Same(consumerBrush, w.Resources["NavigationViewContentBackgroundBrush"]);
 
+                    ApplicationThemeManager.Apply(ApplicationTheme.Dark, WindowBackdropType.Mica);
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                    Assert.Same(consumerBrush, w.Resources["NavigationViewContentBackgroundBrush"]);
+
+                    ApplicationThemeManager.Apply(ApplicationTheme.HighContrast, WindowBackdropType.Mica);
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                    Assert.Same(consumerBrush, w.Resources["NavigationViewContentBackgroundBrush"]);
+
                     // Even a swing to 8 bpc, which would otherwise remove Fluence's own substitute,
                     // must leave a consumer-owned value alone.
+                    ApplicationThemeManager.Apply(ApplicationTheme.Light, WindowBackdropType.Mica);
                     DisplayDepthProbe.Override = static _ => new DisplayColorDepth(8, advancedColorEnabled: false);
                     w.SystemBackdropType = WindowBackdropType.None;
                     w.SystemBackdropType = WindowBackdropType.Mica;
@@ -752,7 +761,7 @@ namespace Fluence.Wpf.Tests.Windowing
         }
 
         [Fact]
-        public Task ContentLayerPreBlend_BoundBorder_ResolvesPreBlendThenCanonicalTokenAsync()
+        public Task ContentLayerPreBlend_BoundBorder_TracksLightDarkLightThenDisplayDepthAsync()
         {
             return WpfTestSta.RunOnStaAsync(static () =>
             {
@@ -788,6 +797,22 @@ namespace Fluence.Wpf.Tests.Windowing
 
                     Color resolved = Assert.IsType<SolidColorBrush>(border.Background, exactMatch: false).Color;
                     Assert.Equal(Color.FromArgb(0xFF, 0xF9, 0xF9, 0xF9), resolved);
+
+                    ApplicationThemeManager.Apply(ApplicationTheme.Dark, WindowBackdropType.Mica);
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+
+                    Assert.False(w.Resources.Contains("NavigationViewContentBackgroundBrush"));
+                    Color darkCanonical = Assert.IsType<Color>(app.Resources["NavigationViewContentBackground"]);
+                    Color darkResolved = Assert.IsType<SolidColorBrush>(border.Background, exactMatch: false).Color;
+                    Assert.Equal(Color.FromArgb(0x4C, 0x3A, 0x3A, 0x3A), darkCanonical);
+                    Assert.Equal(darkCanonical, darkResolved);
+
+                    ApplicationThemeManager.Apply(ApplicationTheme.Light, WindowBackdropType.Mica);
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+
+                    Assert.True(w.Resources.Contains("NavigationViewContentBackgroundBrush"));
+                    Color restoredLight = Assert.IsType<SolidColorBrush>(border.Background, exactMatch: false).Color;
+                    Assert.Equal(Color.FromArgb(0xFF, 0xF9, 0xF9, 0xF9), restoredLight);
 
                     DisplayDepthProbe.Override = static _ => new DisplayColorDepth(8, advancedColorEnabled: false);
                     w.SystemBackdropType = WindowBackdropType.None;
@@ -958,12 +983,14 @@ namespace Fluence.Wpf.Tests.Windowing
                 };
                 try
                 {
+                    DisplayDepthProbe.Override = static _ => new DisplayColorDepth(10, advancedColorEnabled: false);
                     w.Show();
                     WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
 
                     Color highContrastBackground = Assert.IsType<SolidColorBrush>(w.Background, exactMatch: false).Color;
                     Assert.NotEqual(Colors.Transparent, highContrastBackground);
                     Assert.Equal(expectedHighContrastBackground, highContrastBackground);
+                    Assert.False(w.Resources.Contains("NavigationViewContentBackgroundBrush"));
 
                     ApplicationThemeManager.Apply(ApplicationTheme.Light, WindowBackdropType.None);
                     WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
@@ -972,6 +999,7 @@ namespace Fluence.Wpf.Tests.Windowing
                     if (HostCanResolveMica())
                     {
                         Assert.Equal(Colors.Transparent, afterLightBackground);
+                        Assert.True(w.Resources.Contains("NavigationViewContentBackgroundBrush"));
                     }
                     else
                     {
@@ -983,6 +1011,7 @@ namespace Fluence.Wpf.Tests.Windowing
                 }
                 finally
                 {
+                    DisplayDepthProbe.Override = null;
                     w.Close();
                     WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
                 }
@@ -1189,6 +1218,344 @@ namespace Fluence.Wpf.Tests.Windowing
             // HTMAXBUTTON in the low dword with a set bit above it: exactly what ToInt32 threw on.
             Assert.False(FluenceWindow.IsMaxButtonRelease(new IntPtr((1L << 32) | 9L)));
             Assert.False(FluenceWindow.IsMaxButtonRelease(new IntPtr(long.MinValue)));
+        }
+
+        // ---------------------------------------------------------------------------
+        // Deferred first activation
+        // ---------------------------------------------------------------------------
+
+        private static FluenceWindow CreateOffScreenWindow(object? content)
+        {
+            return new FluenceWindow
+            {
+                Width = 320,
+                Height = 240,
+                ShowInTaskbar = false,
+                SystemBackdropType = WindowBackdropType.None,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -10000,
+                Top = -10000,
+                Content = content,
+            };
+        }
+
+        [Fact]
+        public Task ShowActivated_DefaultsToFalseOnlyForFluenceWindowAsync()
+        {
+            return WpfTestSta.RunOnStaAsync(static () =>
+            {
+                Application app = WpfTestSta.EnsureApplication();
+                ResetAndApply(app);
+                FluenceWindow fluenceWindow = new();
+                Window plainWindow = new();
+                try
+                {
+                    Assert.False(fluenceWindow.ShowActivated);
+                    Assert.True(plainWindow.ShowActivated);
+                }
+                finally
+                {
+                    fluenceWindow.Close();
+                    plainWindow.Close();
+                }
+            });
+        }
+
+        [Fact]
+        public Task ShowActivated_IsCoercedTrueWhileMaximizedAsync()
+        {
+            // Window throws when asked to show a maximized window without activating it, so the
+            // deferred-activation default must not apply while WindowState is Maximized.
+            return WpfTestSta.RunOnStaAsync(static () =>
+            {
+                Application app = WpfTestSta.EnsureApplication();
+                ResetAndApply(app);
+                FluenceWindow w = new();
+                try
+                {
+                    w.WindowState = WindowState.Maximized;
+                    Assert.True(w.ShowActivated);
+
+                    w.WindowState = WindowState.Normal;
+                    Assert.False(w.ShowActivated);
+                }
+                finally { w.Close(); }
+            });
+        }
+
+        [Fact]
+        public Task Show_AfterFirstRender_SetsShowActivatedTrueAsync()
+        {
+            return WpfTestSta.RunOnStaAsync(static () =>
+            {
+                Application app = WpfTestSta.EnsureApplication();
+                ResetAndApply(app);
+                FluenceWindow w = CreateOffScreenWindow(new System.Windows.Controls.Grid());
+                try
+                {
+                    w.Show();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+
+                    Assert.True(w.ShowActivated);
+                }
+                finally
+                {
+                    w.Close();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                }
+            });
+        }
+
+        [Fact]
+        public Task Show_WithoutContent_SetsShowActivatedTrueAsync()
+        {
+            // Window raises ContentRendered only after Content is set, so a window without content
+            // needs the Loaded fallback to complete its deferred activation.
+            return WpfTestSta.RunOnStaAsync(static () =>
+            {
+                Application app = WpfTestSta.EnsureApplication();
+                ResetAndApply(app);
+                FluenceWindow w = CreateOffScreenWindow(content: null);
+                try
+                {
+                    w.Show();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+
+                    Assert.True(w.ShowActivated);
+                }
+                finally
+                {
+                    w.Close();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                }
+            });
+        }
+
+        [Fact]
+        public Task Show_ExplicitShowActivatedFalse_IsKeptAfterFirstRenderAsync()
+        {
+            return WpfTestSta.RunOnStaAsync(static () =>
+            {
+                Application app = WpfTestSta.EnsureApplication();
+                ResetAndApply(app);
+                FluenceWindow w = CreateOffScreenWindow(new System.Windows.Controls.Grid());
+                w.ShowActivated = false;
+                try
+                {
+                    w.Show();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+
+                    Assert.False(w.ShowActivated);
+                }
+                finally
+                {
+                    w.Close();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                }
+            });
+        }
+
+        [Fact]
+        public Task ContentChange_AfterFirstRender_DoesNotRepeatDeferredActivationAsync()
+        {
+            // ContentRendered is raised again after every Content change. Only the first render
+            // completes the deferred activation, even when ShowActivated is back at its default.
+            return WpfTestSta.RunOnStaAsync(static () =>
+            {
+                Application app = WpfTestSta.EnsureApplication();
+                ResetAndApply(app);
+                FluenceWindow w = CreateOffScreenWindow(new System.Windows.Controls.Grid());
+                int contentRenderedCount = 0;
+                w.ContentRendered += (_, _) => contentRenderedCount++;
+                try
+                {
+                    w.Show();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                    Assert.True(w.ShowActivated);
+
+                    w.SetCurrentValue(Window.ShowActivatedProperty, value: false);
+                    w.Content = new System.Windows.Controls.Grid();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+
+                    Assert.Equal(2, contentRenderedCount);
+                    Assert.False(w.ShowActivated);
+                }
+                finally
+                {
+                    w.Close();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                }
+            });
+        }
+
+        [Fact]
+        public Task ContentRendered_FirstHandler_RunsAfterDeferredActivationAsync()
+        {
+            // A first-render handler that looks for the active window, for example to open a
+            // ContentDialog, must run after the window has tried to activate itself.
+            return WpfTestSta.RunOnStaAsync(static () =>
+            {
+                Application app = WpfTestSta.EnsureApplication();
+                ResetAndApply(app);
+                FluenceWindow w = CreateOffScreenWindow(new System.Windows.Controls.Grid());
+                bool? showActivatedInHandler = null;
+                w.ContentRendered += (_, _) => showActivatedInHandler ??= w.ShowActivated;
+                try
+                {
+                    w.Show();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+
+                    Assert.True(showActivatedInHandler);
+                }
+                finally
+                {
+                    w.Close();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                }
+            });
+        }
+
+        [Fact]
+        public Task Style_AfterFirstRender_CanStillSetShowActivatedAsync()
+        {
+            // The first render must not install a local value, which would outrank style setters.
+            return WpfTestSta.RunOnStaAsync(static () =>
+            {
+                Application app = WpfTestSta.EnsureApplication();
+                ResetAndApply(app);
+                FluenceWindow w = CreateOffScreenWindow(new System.Windows.Controls.Grid());
+                try
+                {
+                    w.Show();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                    Assert.True(w.ShowActivated);
+
+                    Style style = new(typeof(FluenceWindow), w.Style);
+                    style.Setters.Add(new Setter(Window.ShowActivatedProperty, value: false));
+                    w.Style = style;
+
+                    Assert.False(w.ShowActivated);
+                }
+                finally
+                {
+                    w.Close();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                }
+            });
+        }
+
+        [Fact]
+        public Task WindowStateChange_KeepsShowActivatedSetAfterFirstRenderAsync()
+        {
+            // The first render sets ShowActivated with SetCurrentValue. Re-coercing on a WindowState
+            // change must keep that value, or later restores would stop activating.
+            return WpfTestSta.RunOnStaAsync(static () =>
+            {
+                Application app = WpfTestSta.EnsureApplication();
+                ResetAndApply(app);
+                FluenceWindow w = new();
+                try
+                {
+                    w.SetCurrentValue(Window.ShowActivatedProperty, value: true);
+
+                    w.WindowState = WindowState.Maximized;
+                    w.WindowState = WindowState.Normal;
+
+                    Assert.True(w.ShowActivated);
+                }
+                finally { w.Close(); }
+            });
+        }
+
+        [Fact]
+        public Task Restore_FromMaximized_ReadsExplicitShowActivatedFalseAsync()
+        {
+            // Window restores the HWND inside its WindowState callback and reads ShowActivated there.
+            // The maximized coercion must be removed first, or a window that opted out of activation
+            // is activated on restore. OnStateChanged runs inside that restore.
+            return WpfTestSta.RunOnStaAsync(static () =>
+            {
+                Application app = WpfTestSta.EnsureApplication();
+                ResetAndApply(app);
+                StateProbeWindow w = new()
+                {
+                    Width = 320,
+                    Height = 240,
+                    ShowInTaskbar = false,
+                    SystemBackdropType = WindowBackdropType.None,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -10000,
+                    Top = -10000,
+                    Content = new System.Windows.Controls.Grid(),
+                    ShowActivated = false,
+                };
+                try
+                {
+                    w.Show();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                    w.WindowState = WindowState.Maximized;
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+
+                    w.ShowActivatedOnStateChanged = null;
+                    w.WindowState = WindowState.Normal;
+
+                    Assert.False(w.ShowActivatedOnStateChanged);
+                }
+                finally
+                {
+                    w.Close();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                }
+            });
+        }
+
+        [Fact]
+        public Task Show_KeepsRequestedPositionThroughLoadedAndContentRenderedAsync()
+        {
+            // Deferred activation replaces the old workaround of parking a dialog off-screen until
+            // its first render. Guard against a position hold coming back: the window must stay
+            // where the caller placed it when Loaded and ContentRendered are raised.
+            return WpfTestSta.RunOnStaAsync(static () =>
+            {
+                Application app = WpfTestSta.EnsureApplication();
+                ResetAndApply(app);
+                FluenceWindow w = CreateOffScreenWindow(new System.Windows.Controls.Grid());
+                double requestedLeft = w.Left;
+                double requestedTop = w.Top;
+                Point? positionOnLoaded = null;
+                Point? positionOnContentRendered = null;
+                w.Loaded += (_, _) => positionOnLoaded = new Point(w.Left, w.Top);
+                w.ContentRendered += (_, _) => positionOnContentRendered ??= new Point(w.Left, w.Top);
+                try
+                {
+                    w.Show();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+
+                    Point requested = new(requestedLeft, requestedTop);
+                    Assert.Equal(requested, positionOnLoaded);
+                    Assert.Equal(requested, positionOnContentRendered);
+                }
+                finally
+                {
+                    w.Close();
+                    WpfTestSta.DrainDispatcher(WpfTestSta.Dispatcher);
+                }
+            });
+        }
+
+        /// <summary>
+        /// Records <see cref="Window.ShowActivated"/> when <see cref="Window.StateChanged"/> is raised
+        /// from the native size change.
+        /// </summary>
+        private sealed class StateProbeWindow : FluenceWindow
+        {
+            public bool? ShowActivatedOnStateChanged { get; set; }
+
+            protected override void OnStateChanged(EventArgs e)
+            {
+                ShowActivatedOnStateChanged = ShowActivated;
+                base.OnStateChanged(e);
+            }
         }
     }
 }

@@ -29,6 +29,7 @@
 using System;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -37,8 +38,10 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shell;
+using System.Windows.Threading;
 using Fluence.Wpf.Helpers;
 using Fluence.Wpf.Native;
+using Fluence.Wpf.Theming;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.Graphics.Dwm;
@@ -58,11 +61,26 @@ namespace Fluence.Wpf.Controls
     /// Win32 message hook so the custom chrome stays authoritative. Theme, accent, and backdrop are
     /// applied directly to the HWND via DWM attributes and kept in sync with the shared theme
     /// managers for the lifetime of the realised window.
+    /// <para>
+    /// <see cref="Window.ShowActivated"/> defaults to <see langword="false"/>, so the first show does
+    /// not activate the window before its content has rendered. The window activates itself once the
+    /// first frame has rendered, then sets <see cref="Window.ShowActivated"/> to
+    /// <see langword="true"/> so later shows and restores activate normally. A maximized window is
+    /// always shown activated, because Windows cannot show a maximized window without activating it.
+    /// Setting <see cref="Window.ShowActivated"/> explicitly turns off this deferred activation. When
+    /// the launching process asks for a startup show state, such as a shortcut set to run maximized
+    /// or minimized, the first <see cref="FluenceWindow"/> shown in the process is shown activated so
+    /// Windows can apply that state. When Windows refuses the deferred activation because another
+    /// process holds the foreground, the window retries once through the foreground thread's input
+    /// queue so a dialog launched from a background process still gets focus.
+    /// </para>
     /// </remarks>
     [TemplatePart(Name = PART_MinimizeButton, Type = typeof(System.Windows.Controls.Button))]
     [TemplatePart(Name = PART_MaximizeButton, Type = typeof(System.Windows.Controls.Button))]
     [TemplatePart(Name = PART_RestoreButton, Type = typeof(System.Windows.Controls.Button))]
     [TemplatePart(Name = PART_CloseButton, Type = typeof(System.Windows.Controls.Button))]
+    [TemplatePart(Name = PART_ThemeTransitionRoot, Type = typeof(Grid))]
+    [TemplatePart(Name = PART_ThemeTransitionOverlayHost, Type = typeof(Grid))]
     public class FluenceWindow : Window
     {
         #region Constants
@@ -86,6 +104,10 @@ namespace Fluence.Wpf.Controls
         /// Template part name for the close caption button.
         /// </summary>
         private const string PART_CloseButton = "PART_CloseButton";
+
+        private const string PART_ThemeTransitionRoot = "PART_ThemeTransitionRoot";
+
+        private const string PART_ThemeTransitionOverlayHost = "PART_ThemeTransitionOverlayHost";
 
         /// <summary>
         /// Default <see cref="TitleBarHeight"/>. Matches the WinUI 3 canonical expanded title-bar
@@ -461,14 +483,14 @@ namespace Fluence.Wpf.Controls
         #region Construction
 
         /// <summary>
-        /// The Fluence brand icon embedded in this assembly, loaded once and shared (frozen) as the
-        /// default <see cref="Window.Icon"/> for every <see cref="FluenceWindow"/>. <see langword="null"/>
-        /// only if the embedded resource cannot be loaded. Exposed so a consumer can apply the same
-        /// square, no-background brand mark to its own windows.
+        /// The Fluence brand icon embedded in this assembly, loaded once and shared (frozen). It is
+        /// available for consumers that want to opt in to the square, no-background brand mark on
+        /// their own windows. <see langword="null"/> only if the embedded resource cannot be loaded.
         /// </summary>
         public static ImageSource? DefaultIcon { get; } = CreateDefaultIcon();
 
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Minor Code Smell", "S1075:URIs should not be hardcoded", Justification = "This is an internal resource URI.")]
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The optional icon must fail to null; an exception escaping this static initializer would prevent every FluenceWindow from being constructed.")]
         private static ImageSource? CreateDefaultIcon()
         {
             try
@@ -490,18 +512,14 @@ namespace Fluence.Wpf.Controls
 
                 return icon;
             }
-            // The default icon is a best-effort enhancement. Any failure to load the embedded icon
+            // The exposed icon is a best-effort enhancement. Any failure to load the embedded icon
             // resource (a missing or renamed resource, or a COM / GPU / memory failure under a headless
             // or session-0 host such as PSADT running as SYSTEM) must degrade to a null icon, never
             // escape this static field initializer and fault the FluenceWindow type with a
             // TypeInitializationException - that would break every window construction in the process.
-            // The when-filter is always true (Exception.Message is never null); it catches broadly while
-            // satisfying the no-general-catch analyzers, matching the filtered-catch idiom used elsewhere
-            // in this assembly.
             catch
             {
                 return null;
-                throw;
             }
         }
 
@@ -514,12 +532,51 @@ namespace Fluence.Wpf.Controls
             DefaultStyleKeyProperty.OverrideMetadata(
                 typeof(FluenceWindow),
                 new FrameworkPropertyMetadata(typeof(FluenceWindow)));
+
+            // Show without activation by default; CompleteDeferredActivation activates the window
+            // once its first frame has rendered.
+            ShowActivatedProperty.OverrideMetadata(
+                typeof(FluenceWindow),
+                new FrameworkPropertyMetadata(
+                    defaultValue: false,
+                    propertyChangedCallback: null,
+                    coerceValueCallback: CoerceShowActivated));
         }
 
         /// <summary>
-        /// Initializes a new instance of the <see cref="FluenceWindow"/> class: loads the default
-        /// style explicitly, attaches the four <see cref="SystemCommands"/> command bindings, and
-        /// installs the <see cref="WindowChrome"/> that collapses the native frame.
+        /// Coerces <see cref="Window.ShowActivated"/> to <see langword="true"/> while the window is
+        /// maximized.
+        /// </summary>
+        /// <remarks>
+        /// Windows cannot show a maximized window without activating it, and <see cref="Window"/>
+        /// throws when asked to, so the deferred-activation default must not reach a maximized
+        /// window. This callback replaces the base <see cref="Window"/> coercion, which only verifies
+        /// thread access, so it verifies access too.
+        /// </remarks>
+        /// <param name="d">The window whose value is being coerced.</param>
+        /// <param name="baseValue">The uncoerced value.</param>
+        /// <returns><see langword="true"/> for a maximized window; otherwise <paramref name="baseValue"/>.</returns>
+        private static object CoerceShowActivated(DependencyObject d, object baseValue)
+        {
+            d.VerifyAccess();
+            return d is FluenceWindow { WindowState: WindowState.Maximized } ? BoxedTrue : baseValue;
+        }
+
+        /// <summary>
+        /// A shared boxed <see langword="true"/> for <see cref="Window.ShowActivatedProperty"/> values.
+        /// </summary>
+        private static readonly object BoxedTrue = true;
+
+        /// <summary>
+        /// Set to 1 by the first <see cref="FluenceWindow"/> shown in the process, which is the only
+        /// window that checks the startup show state in <see cref="HonorStartupShowState"/>.
+        /// </summary>
+        private static int _startupShowStateChecked;
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="FluenceWindow"/> class: loads the style
+        /// explicitly, attaches the four <see cref="SystemCommands"/> command bindings, and installs
+        /// the <see cref="WindowChrome"/> that collapses the native frame.
         /// </summary>
         /// <remarks>
         /// The theme-manager subscriptions are intentionally deferred to
@@ -539,22 +596,26 @@ namespace Fluence.Wpf.Controls
             };
             Style = resourceDictionary[typeof(FluenceWindow)] as Style;
 
-            // Default the window icon to the embedded Fluence brand icon. A consumer-assigned Icon
-            // (XAML attribute or code) is applied after construction and overrides this default.
-            if (DefaultIcon is not null)
-            {
-                Icon = DefaultIcon;
-            }
-
             _ = CommandBindings.Add(new CommandBinding(SystemCommands.CloseWindowCommand, OnCloseWindow));
             _ = CommandBindings.Add(new CommandBinding(SystemCommands.MaximizeWindowCommand, OnMaximizeWindow, OnCanResizeWindow));
             _ = CommandBindings.Add(new CommandBinding(SystemCommands.MinimizeWindowCommand, OnMinimizeWindow, OnCanMinimizeWindow));
             _ = CommandBindings.Add(new CommandBinding(SystemCommands.RestoreWindowCommand, OnRestoreWindow, OnCanResizeWindow));
 
-            _windowChrome = WindowPolicy.CreateWindowChrome();
+            // Configure the fixed chrome before attaching it; state-dependent values are refreshed below.
+            _windowChrome = new WindowChrome
+            {
+                CaptionHeight = 0,
+                CornerRadius = new CornerRadius(0),
+                GlassFrameThickness = new Thickness(-1),
+                ResizeBorderThickness = new Thickness(4),
+                UseAeroCaptionButtons = false,
+                NonClientFrameEdges = NonClientFrameEdges.None,
+            };
             SetValue(WindowChrome.WindowChromeProperty, _windowChrome);
             UpdateWindowChrome();
             UpdateShellMetrics();
+
+            Loaded += OnLoadedForDeferredActivation;
         }
 
         #endregion Construction
@@ -579,11 +640,18 @@ namespace Fluence.Wpf.Controls
         {
             // Be tolerant of incomplete design-time templates: missing caption parts should
             // disable only caption-button behavior rather than failing the whole window.
+            _themeTransitionOverlay?.Clear();
+            _themeTransitionOverlay = null;
             base.OnApplyTemplate();
             _minimizeButton = GetTemplateChild(PART_MinimizeButton) as System.Windows.Controls.Button;
             _maximizeButton = GetTemplateChild(PART_MaximizeButton) as System.Windows.Controls.Button;
             _restoreButton = GetTemplateChild(PART_RestoreButton) as System.Windows.Controls.Button;
             _closeButton = GetTemplateChild(PART_CloseButton) as System.Windows.Controls.Button;
+            if (GetTemplateChild(PART_ThemeTransitionRoot) is Grid root &&
+                GetTemplateChild(PART_ThemeTransitionOverlayHost) is Grid host)
+            {
+                _themeTransitionOverlay = new ThemeTransitionOverlay(this, root, host);
+            }
             UpdateCaptionButtons();
         }
 
@@ -594,7 +662,6 @@ namespace Fluence.Wpf.Controls
             _handle = new WindowInteropHelper(this).EnsureHandle();
             _hwndSource = HwndSource.FromHwnd(_handle);
             _hwndSource?.AddHook(WndProc);
-            UpdateWindowChrome();
             ApplyWindowShell();
 
             // Subscribe AFTER realisation (not in the constructor) so only shown windows are pinned
@@ -602,12 +669,28 @@ namespace Fluence.Wpf.Controls
             SystemThemeWatcher.Watch(this);
             ApplicationThemeManager.Changed += OnThemeChanged;
             ApplicationAccentColorManager.AccentColorChanged += OnAccentColorChanged;
+            FluenceThemeEngine.PreparingPublish += OnPreparingThemePublish;
+            FluenceThemeEngine.Published += OnThemePublished;
 
             // SizeToContent leaves the template root arranged one layout pass behind the realised
             // client size (see FillClientAreaForSizeToContent); correct it once the window has its
             // SizeToContent-driven size and on every subsequent SizeToContent-driven resize.
             SizeChanged += OnSizeChangedForSizeToContent;
             FillClientAreaForSizeToContent();
+        }
+
+        /// <inheritdoc />
+        /// <remarks>
+        /// The first call activates a window whose activation on show was deferred by the
+        /// <see cref="Window.ShowActivated"/> default, before <see cref="Window.ContentRendered"/> is
+        /// raised. See <see cref="CompleteDeferredActivation"/>.
+        /// </remarks>
+        protected override void OnContentRendered(EventArgs e)
+        {
+            // Activate before raising ContentRendered, so a first-render handler that looks for the
+            // active window (for example to open a ContentDialog) finds this window.
+            CompleteDeferredActivation();
+            base.OnContentRendered(e);
         }
 
         /// <inheritdoc />
@@ -653,6 +736,19 @@ namespace Fluence.Wpf.Controls
         /// <inheritdoc />
         protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
         {
+            // Window shows the HWND after a Visibility change and restores it from its WindowState
+            // callback in base.OnPropertyChanged, reading ShowActivated each time. Settle
+            // ShowActivated first so Window reads the value for the new state.
+            if (e.Property == VisibilityProperty && e.NewValue is Visibility.Visible)
+            {
+                HonorStartupShowState();
+            }
+            else if (e.Property == WindowStateProperty)
+            {
+                // A maximized window cannot be shown without activation; see CoerceShowActivated.
+                CoerceValue(ShowActivatedProperty);
+            }
+
             base.OnPropertyChanged(e);
             if (e.Property == ResizeModeProperty)
             {
@@ -672,6 +768,10 @@ namespace Fluence.Wpf.Controls
             SystemThemeWatcher.UnWatch(this);
             ApplicationThemeManager.Changed -= OnThemeChanged;
             ApplicationAccentColorManager.AccentColorChanged -= OnAccentColorChanged;
+            FluenceThemeEngine.PreparingPublish -= OnPreparingThemePublish;
+            FluenceThemeEngine.Published -= OnThemePublished;
+            _themeTransitionOverlay?.Clear();
+            _themeTransitionOverlay = null;
             SizeChanged -= OnSizeChangedForSizeToContent;
 
             // A FromHwnd source is WPF-owned; release the hook and the reference without disposing.
@@ -681,6 +781,92 @@ namespace Fluence.Wpf.Controls
         }
 
         #endregion Lifecycle overrides
+
+        #region Deferred activation
+
+        /// <summary>
+        /// Completes deferred activation for a window shown without <see cref="ContentControl.Content"/>,
+        /// which never raises <see cref="Window.ContentRendered"/>.
+        /// </summary>
+        /// <param name="sender">The event source.</param>
+        /// <param name="e">The routed event data (unused).</param>
+        private void OnLoadedForDeferredActivation(object sender, RoutedEventArgs e)
+        {
+            Loaded -= OnLoadedForDeferredActivation;
+
+            // Window raises ContentRendered from an Input-priority work item posted once Content is
+            // set and the window has loaded. Without Content, use the same point after the first render.
+            if (Content is null)
+            {
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(CompleteDeferredActivation));
+            }
+        }
+
+        /// <summary>
+        /// Activates the window after its first frame has rendered when the
+        /// <see cref="Window.ShowActivated"/> default deferred activation on show.
+        /// </summary>
+        /// <remarks>
+        /// Runs once. <see cref="Window.ContentRendered"/> is raised again after every later
+        /// <see cref="ContentControl.Content"/> change, and activating then would pull the window in
+        /// front of the window the user is working in. An explicit <see cref="Window.ShowActivated"/>
+        /// value from a local value, style, or binding is left unchanged.
+        /// </remarks>
+        private void CompleteDeferredActivation()
+        {
+            if (_deferredActivationHandled)
+            {
+                return;
+            }
+
+            _deferredActivationHandled = true;
+            if (DependencyPropertyHelper.GetValueSource(this, ShowActivatedProperty).BaseValueSource is not BaseValueSource.Default)
+            {
+                return;
+            }
+
+            // Activate now that the first frame has rendered. Later shows and restores activate normally.
+            // SetCurrentValue keeps the default value source, so a style or trigger applied later
+            // still takes effect.
+            SetCurrentValue(ShowActivatedProperty, BoxedTrue);
+            if (IsVisible && !IsActive && !Activate())
+            {
+                // Window.Activate is SetForegroundWindow, which Windows refuses for a process that
+                // does not hold the foreground, such as a dialog launched by a background process.
+                // The window would then stay inactive with a flashing taskbar button; a window shown
+                // with ShowActivated true would not have taken the foreground either, so retry once
+                // through the foreground thread's input queue.
+                _ = NativeMethods.TryTakeForeground(_handle);
+            }
+        }
+
+        /// <summary>
+        /// Shows the first <see cref="FluenceWindow"/> in the process activated when the launching
+        /// process asked for a startup show state, such as a shortcut set to run maximized.
+        /// </summary>
+        /// <remarks>
+        /// Windows applies that state only when the first <c language="csharp">ShowWindow</c> call uses an
+        /// activating show command; see <see cref="WindowPolicy.IsStartupShowStateRequested"/>. For this
+        /// window, deferred activation is skipped and the launcher's request decides activation, as it
+        /// did before deferred activation. Only the first <see cref="FluenceWindow"/> shown in the process
+        /// checks the request, because a window shown earlier has already used it. A window of another
+        /// type shown first can also use it; this window then shows activated with no state change.
+        /// </remarks>
+        private void HonorStartupShowState()
+        {
+            if (_deferredActivationHandled
+                || Interlocked.Exchange(ref _startupShowStateChecked, 1) is not 0
+                || !WindowPolicy.IsStartupShowStateRequested(NativeMethods.GetStartupShowCommand())
+                || DependencyPropertyHelper.GetValueSource(this, ShowActivatedProperty).BaseValueSource is not BaseValueSource.Default)
+            {
+                return;
+            }
+
+            _deferredActivationHandled = true;
+            SetCurrentValue(ShowActivatedProperty, BoxedTrue);
+        }
+
+        #endregion Deferred activation
 
         #region Dependency property change callbacks
 
@@ -742,6 +928,16 @@ namespace Fluence.Wpf.Controls
 
         #region Theme and accent manager handlers
 
+        private void OnPreparingThemePublish(object? sender, ThemePublishEventArgs e)
+        {
+            _themeTransitionOverlay?.Prepare(e.PreviousTheme, e.NextTheme);
+        }
+
+        private void OnThemePublished(object? sender, EventArgs e)
+        {
+            _themeTransitionOverlay?.Play();
+        }
+
         private void OnThemeChanged(object? sender, ThemeChangedEventArgs e)
         {
             // Only ApplyBackdrop here. Every theme change runs through the engine, which raises
@@ -779,6 +975,8 @@ namespace Fluence.Wpf.Controls
         /// </summary>
         private void ApplyWindowShell()
         {
+            UpdateWindowChrome();
+
             if (_handle != IntPtr.Zero)
             {
                 HideNativeCaptionButtons();
@@ -940,11 +1138,10 @@ namespace Fluence.Wpf.Controls
         /// (authoritative per AGENTS.md 4.2), and the two tokens the fallback composite needs when
         /// that key is not defined, then delegates the decision to the pure
         /// <see cref="WindowPolicy.ResolveContentLayerPreBlend"/>. The result is applied as the
-        /// bottom-most layer of the affected control: a pre-blended opaque plate restores the
-        /// brightness the translucent token specifies, and everything WPF composites on top of it is
-        /// then blended by WPF itself at full precision, so it is unaffected by the DWM alpha
-        /// quantisation this substitutes for. See the KNOWN_ISSUES.md entry "Translucent layers over
-        /// a DWM backdrop lose alpha precision on a 10 bpc display".
+        /// bottom-most layer of the affected control when the policy selects an opaque fallback.
+        /// Dark Mica keeps the published translucent brush so the content layer retains the
+        /// wallpaper-informed backdrop tint. See the KNOWN_ISSUES.md entry "Translucent layers over
+        /// a DWM backdrop lose alpha precision on a 10 bpc display" for the retained Light fallback.
         /// </para>
         /// <para>
         /// Called on every <see cref="ApplyBackdrop"/> (theme and backdrop changes already re-run
@@ -1115,7 +1312,8 @@ namespace Fluence.Wpf.Controls
                 IsActive,
                 ApplicationAccentColorManager.IsAccentColorOnTitleBarsEnabled,
                 capabilities,
-                ApplicationAccentColorManager.SystemAccentColor);
+                ApplicationAccentColorManager.SystemAccentColor,
+                isHighContrast: ApplicationThemeManager.GetResolvedTheme() is ApplicationTheme.HighContrast);
 
             SetCurrentValue(BorderBrushProperty, TryFindResource(plan.TemplateBorderBrushResourceKey) as Brush ?? Brushes.Transparent);
             SetCurrentValue(BorderThicknessProperty, plan.TemplateBorderThickness);
@@ -1267,10 +1465,8 @@ namespace Fluence.Wpf.Controls
         #region Caption-button reflow
 
         /// <summary>
-        /// Recomputes the visibility and enabled state of all four caption buttons by blending the
-        /// <see cref="CaptionButtonChrome"/> baselines (derived from <see cref="Window.ResizeMode"/>
-        /// and <see cref="Window.WindowState"/>) with any explicitly-set caption-chrome DP overrides,
-        /// then reflows the button slots so collapsed buttons leave no gap.
+        /// Applies the effective caption-button policy and reflows the button slots so collapsed
+        /// buttons leave no gap.
         /// </summary>
         private void UpdateCaptionButtons()
         {
@@ -1279,59 +1475,34 @@ namespace Fluence.Wpf.Controls
                 return;
             }
 
-            // Minimize: an explicit IsMinimizeButtonVisible (e.g. flipped back to Visible under
-            // ResizeMode=NoResize) wins over the ResizeMode-derived baseline; otherwise keep the
-            // chrome defaults. IsMinimizable gates the enabled state.
-            CaptionButtonChrome.GetMinimizeChrome(ResizeMode, out Visibility minimizeVisibility, out bool minimizeEnabled);
-            if (IsCaptionChromeOverrideExplicit(IsMinimizeButtonVisibleProperty))
-            {
-                minimizeVisibility = IsMinimizeButtonVisible;
-                minimizeEnabled = minimizeVisibility is Visibility.Visible;
-            }
-            if (!IsMinimizable)
-            {
-                minimizeEnabled = false;
-            }
+            CaptionButtonChrome.GetMinimizeChrome(
+                ResizeMode,
+                GetCaptionVisibilityOverride(IsMinimizeButtonVisibleProperty),
+                IsMinimizable,
+                out Visibility minimizeVisibility,
+                out bool minimizeEnabled);
             _minimizeButton.Visibility = minimizeVisibility;
             _minimizeButton.IsEnabled = minimizeEnabled;
 
-            // Maximize / restore: the pair shares one slot; the visible member tracks WindowState.
             CaptionButtonChrome.GetMaximizeRestoreChrome(
                 ResizeMode,
                 WindowState,
+                GetCaptionVisibilityOverride(IsMaximizeButtonVisibleProperty),
+                IsMaximizable,
                 out Visibility maxVis,
                 out Visibility restVis,
                 out bool maxEn,
                 out bool restEn);
-            if (IsCaptionChromeOverrideExplicit(IsMaximizeButtonVisibleProperty))
-            {
-                ApplyMaximizeRestoreVisibilityOverride(IsMaximizeButtonVisible, out maxVis, out restVis);
-                bool explicitlyVisible = IsMaximizeButtonVisible is Visibility.Visible;
-                maxEn = explicitlyVisible && WindowState is not WindowState.Maximized;
-                restEn = explicitlyVisible && WindowState is WindowState.Maximized;
-            }
-            if (!IsMaximizable)
-            {
-                maxEn = false;
-                restEn = false;
-            }
             _maximizeButton.Visibility = maxVis;
             _restoreButton.Visibility = restVis;
             _maximizeButton.IsEnabled = maxEn;
             _restoreButton.IsEnabled = restEn;
 
-            // Close: always present from the chrome baseline; an explicit override or IsClosable=false
-            // can hide or disable it.
-            CaptionButtonChrome.GetCloseChrome(out Visibility closeVisibility, out bool closeEnabled);
-            if (IsCaptionChromeOverrideExplicit(IsCloseButtonVisibleProperty))
-            {
-                closeVisibility = IsCloseButtonVisible;
-                closeEnabled = closeVisibility is Visibility.Visible;
-            }
-            if (!IsClosable)
-            {
-                closeEnabled = false;
-            }
+            CaptionButtonChrome.GetCloseChrome(
+                GetCaptionVisibilityOverride(IsCloseButtonVisibleProperty),
+                IsClosable,
+                out Visibility closeVisibility,
+                out bool closeEnabled);
             _closeButton.Visibility = closeVisibility;
             _closeButton.IsEnabled = closeEnabled;
 
@@ -1383,41 +1554,16 @@ namespace Fluence.Wpf.Controls
         }
 
         /// <summary>
-        /// Translates an explicit <see cref="IsMaximizeButtonVisible"/> value into the concrete
-        /// maximize / restore visibilities for the current window state (only one of the pair is ever
-        /// shown).
+        /// Returns the effective caption visibility when its value comes from an explicit source,
+        /// including a style or binding; otherwise returns <see langword="null"/>.
         /// </summary>
-        /// <param name="visibility">The explicit visibility value to apply.</param>
-        /// <param name="maximizeVisibility">The resulting visibility of the maximize button.</param>
-        /// <param name="restoreVisibility">The resulting visibility of the restore button.</param>
-        private void ApplyMaximizeRestoreVisibilityOverride(Visibility visibility, out Visibility maximizeVisibility, out Visibility restoreVisibility)
-        {
-            if (visibility is Visibility.Visible)
-            {
-                maximizeVisibility = WindowState is WindowState.Maximized ? Visibility.Collapsed : Visibility.Visible;
-                restoreVisibility = WindowState is WindowState.Maximized ? Visibility.Visible : Visibility.Collapsed;
-                return;
-            }
-            if (visibility is Visibility.Hidden)
-            {
-                maximizeVisibility = WindowState is WindowState.Maximized ? Visibility.Collapsed : Visibility.Hidden;
-                restoreVisibility = WindowState is WindowState.Maximized ? Visibility.Hidden : Visibility.Collapsed;
-                return;
-            }
-            maximizeVisibility = Visibility.Collapsed;
-            restoreVisibility = Visibility.Collapsed;
-        }
-
-        /// <summary>
-        /// Returns <see langword="true"/> when the caption-chrome override property has been explicitly assigned
-        /// (via code, XAML local value, style, binding, etc.) rather than left at its declared default.
-        /// </summary>
-        /// <param name="dp">The dependency property to check.</param>
-        /// <returns><see langword="true"/> if the property has been explicitly assigned; otherwise, <see langword="false"/>.</returns>
-        private bool IsCaptionChromeOverrideExplicit(DependencyProperty dp)
+        /// <param name="dp">The caption visibility dependency property.</param>
+        private Visibility? GetCaptionVisibilityOverride(DependencyProperty dp)
         {
             ValueSource source = DependencyPropertyHelper.GetValueSource(this, dp);
-            return source.BaseValueSource is not BaseValueSource.Default and not BaseValueSource.Inherited;
+            return source.BaseValueSource is not BaseValueSource.Default and not BaseValueSource.Inherited
+                ? (Visibility)GetValue(dp)
+                : null;
         }
 
         #endregion Caption-button reflow
@@ -1468,6 +1614,19 @@ namespace Fluence.Wpf.Controls
             else if (msg == PInvoke.WM_GETMINMAXINFO)
             {
                 HandleGetMinMaxInfo(hwnd, lParam, ref handled);
+            }
+            else if (msg == PInvoke.WM_NCLBUTTONDOWN &&
+                wParam.ToInt64() == PInvoke.HTMAXBUTTON &&
+                OsVersionHelper.IsWindows11 &&
+                SnapLayoutHelper.IsSnapLayoutEnabled() &&
+                IsMaximizable &&
+                (WindowState is WindowState.Maximized
+                    ? _restoreButton?.Visibility is Visibility.Visible && _restoreButton.IsEnabled
+                    : _maximizeButton?.Visibility is Visibility.Visible && _maximizeButton.IsEnabled))
+            {
+                // Keep the snap-layout hit for hover, but skip default non-client
+                // button tracking here so the custom caption can process the click.
+                handled = true;
             }
             else if (msg == PInvoke.WM_NCLBUTTONUP && IsMaxButtonRelease(wParam))
             {
@@ -1716,19 +1875,16 @@ namespace Fluence.Wpf.Controls
             // windows whose IsMaximizable=false, or on Windows 10 where the flyout doesn't
             // exist at all. In those cases, fall through to 0 so WPF input routing handles
             // the click as a normal button press.
-            bool shouldExposeSnapFlyout = SnapLayoutHelper.IsSnapLayoutEnabled()
-                && IsMaximizable
-                && OsVersionHelper.IsWindows11;
-            if (_maximizeButton?.Visibility is Visibility.Visible &&
+            if ((_maximizeButton?.Visibility is Visibility.Visible &&
                 _maximizeButton.IsEnabled &&
-                IsOverElement(_maximizeButton, point))
-            {
-                return shouldExposeSnapFlyout ? PInvoke.HTMAXBUTTON : 0;
-            }
-            if (_restoreButton?.Visibility is Visibility.Visible &&
+                IsOverElement(_maximizeButton, point)) ||
+                (_restoreButton?.Visibility is Visibility.Visible &&
                 _restoreButton.IsEnabled &&
-                IsOverElement(_restoreButton, point))
+                IsOverElement(_restoreButton, point)))
             {
+                bool shouldExposeSnapFlyout = SnapLayoutHelper.IsSnapLayoutEnabled()
+                    && IsMaximizable
+                    && OsVersionHelper.IsWindows11;
                 return shouldExposeSnapFlyout ? PInvoke.HTMAXBUTTON : 0;
             }
 
@@ -1884,22 +2040,18 @@ namespace Fluence.Wpf.Controls
 
         private void OnCanResizeWindow(object sender, CanExecuteRoutedEventArgs e)
         {
-            bool allowedByResizeMode =
-                ResizeMode is ResizeMode.CanResize or
-                ResizeMode.CanResizeWithGrip;
-            bool allowedByExplicitDp =
-                IsCaptionChromeOverrideExplicit(IsMaximizeButtonVisibleProperty) &&
-                IsMaximizeButtonVisible is Visibility.Visible;
-            e.CanExecute = (allowedByResizeMode || allowedByExplicitDp) && IsMaximizable;
+            e.CanExecute = CaptionButtonChrome.CanMaximize(
+                ResizeMode,
+                GetCaptionVisibilityOverride(IsMaximizeButtonVisibleProperty),
+                IsMaximizable);
         }
 
         private void OnCanMinimizeWindow(object sender, CanExecuteRoutedEventArgs e)
         {
-            bool allowedByResizeMode = ResizeMode is not ResizeMode.NoResize;
-            bool allowedByExplicitDp =
-                IsCaptionChromeOverrideExplicit(IsMinimizeButtonVisibleProperty) &&
-                IsMinimizeButtonVisible is Visibility.Visible;
-            e.CanExecute = (allowedByResizeMode || allowedByExplicitDp) && IsMinimizable;
+            e.CanExecute = CaptionButtonChrome.CanMinimize(
+                ResizeMode,
+                GetCaptionVisibilityOverride(IsMinimizeButtonVisibleProperty),
+                IsMinimizable);
         }
 
         private void OnCloseWindow(object sender, ExecutedRoutedEventArgs e)
@@ -2011,6 +2163,8 @@ namespace Fluence.Wpf.Controls
         /// </summary>
         private System.Windows.Controls.Button? _closeButton;
 
+        private ThemeTransitionOverlay? _themeTransitionOverlay;
+
         /// <summary>
         /// The WPF-owned <see cref="HwndSource"/> for the realised window, used for the message hook,
         /// DPI transform, and redirection-surface color. Released (not disposed) in
@@ -2027,6 +2181,12 @@ namespace Fluence.Wpf.Controls
         /// itself set.
         /// </summary>
         private bool _contentLayerPreBlendApplied;
+
+        /// <summary>
+        /// <see langword="true"/> once <see cref="CompleteDeferredActivation"/> has run, so later
+        /// <see cref="Window.ContentRendered"/> events do not activate the window again.
+        /// </summary>
+        private bool _deferredActivationHandled;
 
         /// <summary>
         /// The monitor <see cref="_handle"/> was on as of the last <see cref="ApplyBackdrop"/>, used

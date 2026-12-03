@@ -1,5 +1,7 @@
 ﻿# Known issues and follow-ups
 
+See the [documentation site](https://fluencewpf.com) for usage, [CHANGELOG.md](CHANGELOG.md) for release and breaking-change notes, and [support](SUPPORT.md) to report a reproducible issue.
+
 This file tracks optional follow-ups and deliberate non-features. Filed bugs with
 reproductions live on the issue tracker; this is the consolidated view for
 maintainers.
@@ -12,9 +14,38 @@ checking the parent does not select those unrealized data items, and newly
 realized child containers do not inherit that earlier checked state. Applications
 that need selection of an entire data hierarchy should maintain that selection in
 their data model. The removal/reset reconciliation in this branch removes detached
-containers from `SelectedItems`; it does not add data-model selection propagation. A checked collapsed parent keeps its state when its bound children change but remain unrealized; only a genuinely empty child collection clears that parent state.
-This limitation needs a separate API and realization-policy decision before any
-claim of complete data-bound cascading support.
+containers from `SelectedItems`; it does not add data-model selection propagation. 
+A checked collapsed parent keeps its state when its bound children change but 
+remain unrealized; only a genuinely empty child collection clears that parent state. 
+This limitation needs a separate API and realization-policy decision before 
+any claim of complete data-bound cascading support.
+
+The shipped template supports opt-in virtualization only in Single and None
+modes. Multiple mode deliberately retains physical scrolling, including when
+the parent requests logical scrolling or a virtualizing ItemsPanel.
+Full template replacement can also write a checked container's teardown default
+through an automatic TwoWay binding. Applications requiring checked-state
+retention across that replacement should own the state in their model and
+control source updates explicitly. The completed-generation refresh restores
+those bound root values and reconciles the existing live SelectedItems list;
+it does not introduce an independent hierarchy-wide selection model.
+
+## Selected text rendering in native WPF editors
+
+`TextBox`, `PasswordBox`, and the native text editor inside `NumberBox` use WPF's
+selection renderer. Their Fluence templates set a theme-aware `SelectionBrush`
+but retain WPF's default `SelectionOpacity` of 0.4. The selection highlight is
+therefore translucent, and selected-text foreground rendering follows WPF rather
+than a separate WinUI text-on-selection brush. WPF's `SelectionTextBrush` was
+added in .NET Framework 4.8 and is unavailable to the library's `net472`
+compile target. Setting `SelectionOpacity` to 1 is not a compatible substitute:
+WPF documents that an opaque selection brush hides the selected text.
+
+The shared templates retain this idiomatic WPF fallback across target
+frameworks. Resource-key parity for selected-text colors does not guarantee
+identical rendered selection to WinUI in every theme or high-contrast scheme.
+See Microsoft's documentation for [TextBox selection opacity](https://learn.microsoft.com/en-us/dotnet/api/system.windows.controls.primitives.textboxbase.selectionopacity?view=netframework-4.8.1),
+[PasswordBox selection opacity](https://learn.microsoft.com/en-us/dotnet/api/system.windows.controls.passwordbox.selectionopacity?view=netframework-4.8.1), and the [.NET Framework 4.8 SelectionTextBrush addition](https://learn.microsoft.com/en-us/dotnet/framework/whats-new/whats-new-in-accessibility).
 
 ## Current follow-ups (not defects)
 
@@ -40,7 +71,7 @@ claim of complete data-bound cascading support.
   second after 1 minute 56 seconds, about 591 tests in. The abort point moved
   between runs, so it is non-deterministic, and neither run named a test. Class
   filtering is unaffected: the same assembly completes when it is split, and the
-  two complementary lanes AGENTS.md section 6 describes cover all cases in about
+  two complementary lanes described in Fluence.Wpf.Tests/AGENTS.md cover all cases in about
   2 minutes 57 seconds. CI and the pull-request template therefore run both TFMs
   as two lanes and sum the case counts, which keeps the union provably equal to
   the whole assembly. Nothing here is known to be a product defect; the
@@ -68,7 +99,7 @@ claim of complete data-bound cascading support.
   flaky-test notes named this test. This is grouped with the whole-assembly
   abort above as a suspected symptom of the same `net472` resource pressure
   late in a long single-process run, not a defect in the accent-fill
-  assertion; the two-lane split in AGENTS.md section 6 covers this test
+  assertion; the two-lane split in Fluence.Wpf.Tests/AGENTS.md covers this test
   without reproducing the failure.
 
 - **`GallerySettingsPage_NavigationStyleCombo_FollowsShellPaneToggleAsync`
@@ -79,6 +110,22 @@ claim of complete data-bound cascading support.
   recorded as a single unreproduced observation, not an established flake:
   do not treat one failure of this test as a regression by itself, but do
   not dismiss a second occurrence either.
+
+- **`NavigationView_Automation_FooterSupportsSelectionAndInvocationAsync`
+  can time out connecting UI Automation in CI Lane A on `net472`** -
+  `Fluence.Wpf.Tests/Control/NavigationViewTests.cs` failed in the GitHub
+  Actions `net472` Lane A run for pull request #89 with "UI Automation did not
+  connect the window root. Client task status: Running." The test calls
+  `AutomationElement.FromHandle` on a dedicated MTA thread and allows the
+  handshake 5 seconds; on the hosted runner the call was still running when
+  that wait expired. The same commit passed an earlier CI run, the failed job
+  passed on re-run, and locally the test passed alone three times, with its
+  class (72 cases), and with the whole of Lane A (262 cases). This is UI
+  Automation client timing on a loaded runner, not a `NavigationView` defect:
+  re-run the job before treating a failure of this test alone as a
+  regression. Do not hide it by raising the timeout without evidence that the
+  handshake needs longer; a repeat failure is a reason to make the wait
+  condition-based or move the root connection out of the timed section.
 
 - **Windows 10 legacy acrylic is unverified on real hardware** - the
   `SetWindowCompositionAttribute` acrylic path (`WindowBackdropType.Acrylic` on
@@ -121,37 +168,32 @@ claim of complete data-bound cascading support.
   `IsBackEnabled` + `BackRequested` are exposed, but the library does **not**
   track page history. The demo does not use the back button; consumers are
   expected to own their own back stack and route `BackRequested`.
-- **Translucent layers over a DWM backdrop lose alpha precision on a 10 bpc
-  display** - symptom: under `WindowBackdropType.Mica` in Light the `NavigationView`
-  content canvas (`LayerFillColorDefault`, `#80FFFFFF`) reads darker than the
-  pane and title bar, which straight alpha compositing cannot produce. Measured
-  on a desktop whose active display path reports `bitsPerColorChannel = 10`
-  (`DisplayConfigGetDeviceInfo`, SDR, HDR off): a plain WPF window with
-  `WindowChrome` and `DWMSBT_MAINWINDOW` composites its client alpha over the
-  backdrop with the alpha rounded to two bits, {0, 1/3, 2/3, 1}, so
-  `#80FFFFFF` (alpha 0.502 rounds to 2/3) lands at 128 + Mica/3 = 209 instead
-  of the 249 the token specifies, `#24000000` is invisible, and `#60FFFFFF`
-  saturates to white. Colour channels keep full precision. The same figures
-  come out of iNKORE.UI.WPF.Modern on the same desktop, and the quantisation is
-  absent under `WindowBackdropType.None`, where WPF blends the layer itself. The
-  likely mechanism is a `R10G10B10A2` composition surface when the output is
-  10 bits per channel; this is inferred from the measurement, not documented
-  by Microsoft, and is not yet verified against an 8 bpc display. Only
-  `WindowBackdropType.Mica` was measured quantising under
-  `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO` flags `0x4` (10 bpc, advanced color
-  off); enabling the GPU driver's 10-bit pixel format (AMD Adrenalin, Gaming,
-  Graphics) reported advanced color enabled (flags `0x7`), and under that
-  state Mica, Acrylic, and Tabbed all read full precision. `Tabbed` is
-  included in the fix below by DWM material-family inference, not
-  measurement: it shares the same `DWMSBT_MAINWINDOW` / `DWMSBT_TABBEDWINDOW`
-  family as Mica but was measured only under `0x7`. `Acrylic` is excluded:
-  it too was measured only under `0x7`, where it read full precision, and was
-  never measured under the quantising `0x4` flags, so there is no basis yet
-  to include or exclude it. The library now applies an opaque pre-blend
-  automatically when the window's display reports more than 8 bits per
-  channel with advanced color off and the effective backdrop is Mica or
-  Tabbed; an 8 bpc display, or a 10 bpc display with advanced color enabled,
-  keeps the canonical translucent token.
+- **DWM backdrop alpha precision varies by display path** - a historical
+  measurement on a desktop whose active display path reported
+  `bitsPerColorChannel = 10` (`DisplayConfigGetDeviceInfo`, SDR, HDR off)
+  found that a plain WPF window with `WindowChrome` and `DWMSBT_MAINWINDOW`
+  composited client alpha over Mica in Light using two-bit alpha steps
+  `{0, 1/3, 2/3, 1}`. In that measurement, the `#80FFFFFF` content layer read
+  darker than expected, `#24000000` was invisible, and `#60FFFFFF` saturated
+  to white, while colour channels kept full precision. The same figures were
+  observed with iNKORE.UI.WPF.Modern, and the quantisation was absent under
+  `WindowBackdropType.None`, where WPF blends the layer itself. A likely
+  `R10G10B10A2` composition surface is an inference from that measurement, not
+  documented Microsoft behavior. Enabling the GPU driver's 10-bit pixel format
+  reported advanced color enabled (`DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO`
+  flags `0x7`); Mica, Acrylic, and Tabbed read full precision in that
+  comparison. A later comparison did not reproduce the severe failure, so
+  these observations do not establish a universal driver fix or full-precision
+  behavior across display paths. No equivalent 8 bpc measurement is recorded.
+  Dark Mica is excluded from the opaque compensation on displays reporting
+  more than 8 bits per channel with advanced color off: it retains the
+  canonical translucent `NavigationViewContentBackgroundBrush`
+  (`#4C3A3A3A`) instead of substituting an opaque pre-blend, while preserving
+  source header tint. Light Mica keeps its existing fallback. High Contrast is
+  unchanged, and Tabbed keeps its existing behavior; its inclusion in earlier
+  compensation was based on DWM material-family inference, not measurement.
+  Acrylic was measured only with advanced color enabled, so there is no basis
+  to include or exclude it under the `0x4` flags.
 - **`RenderTargetBitmap` vs DWM backdrop** - DWM Mica / Acrylic is composed by
   the window manager and is **not** visible to `RenderTargetBitmap`. The
   screenshot harness hosts the gallery inside a plain `Window` with a solid
@@ -222,8 +264,7 @@ claim of complete data-bound cascading support.
   `TextFillColorTertiaryBrush` (`TitleBar.xaml:25-133`,
   `TitleBar_themeresources.xaml:86` under WinUI CommonStyles). `FluenceWindow`
   dims only its own title text; the icon, subtitle, and title-bar content
-  slots stay at full opacity on deactivation. See `docs/winui-parity.md`
-  section 8.
+  slots stay at full opacity on deactivation.
 - **High contrast interaction states collapse into one** - Fluence's high
   contrast table resolves both `SubtleFillColorSecondary` and
   `SubtleFillColorTertiary` to `SystemColors.Control`, so hover, pressed, and
@@ -231,29 +272,37 @@ claim of complete data-bound cascading support.
   indistinguishable from each other and from the resting surface. WinUI keeps
   these states visually distinct in high contrast by mapping pointer-over and
   pressed to two different System accent-derived brushes
-  (`NavigationView_themeresources.xaml:142-143`). See `docs/winui-parity.md`
-  section 7.
+  (`NavigationView_themeresources.xaml:142-143`).
 - **Pressed states are absent on stock WPF item containers** -
   `ListViewItem`, `ListBoxItem`, `TreeViewItem`, and `TabViewItem` derive from
   WPF base classes with no `IsPressed` concept the way `ButtonBase` has, so
   none of them draw a pressed visual state, unlike their WinUI counterparts.
-  See `docs/winui-parity.md` section 8.
 - **`NumberBox` `Compact` mode is a hover-reveal panel, not a popup** - WinUI's
   `Compact` spin-button mode opens an acrylic popup with 36px increment and
-  decrement buttons; Fluence instead reveals an inline panel on hover. See
-  `docs/winui-parity.md` sections 4 and 5.
+  decrement buttons; Fluence instead reveals an inline panel on hover.
 - **Text controls have no `Header` or `Description` template parts** -
   `TextBox` and `PasswordBox` carry neither slot, so a consumer wanting a
   label or helper text above or below the field must add its own
   `TextBlock`; `NumberBox`'s header also does not dim when the control is
-  disabled, unlike WinUI's. See `docs/winui-parity.md` section 5.
+  disabled, unlike WinUI's.
 - **`TreeView`, `TabView`, and `PipsPager` geometry gaps** - `TreeView` and
   `TabView` selection and separator metrics, and `PipsPager` pip pitch and
   hover sizing, were not part of the current colour and role fix pass and
   still differ from their WinUI CommonStyles sources (`TabView` draws no
   inter-tab separator or corner fillets; `PipsPager` does not scale pips or
-  use a pressed scale on its nav buttons). See `docs/winui-parity.md`
-  section 6 for the full geometry table.
+  use a pressed scale on its nav buttons).
+- **`DataGrid` behavior kept from the native WPF grid** - with
+  `IsItemSelectable` set to `False`, a mouse click does not begin editing a
+  cell, because the native cell starts a click edit only when it is selected;
+  F2 and typing still begin editing. The click also selects the row or cell
+  briefly and then clears it, so `SelectedCellsChanged`, and `SelectionChanged`
+  when whole rows are selected, report a selection and then its removal. The
+  Fluent group header is added as the first `GroupStyle` when the grid loads
+  with no group style, so set an application group style before the grid
+  loads, usually in XAML; one added later applies only to the second grouping
+  level and below. Grouping turns off row virtualization unless
+  `VirtualizingPanel.IsVirtualizingWhenGrouping` is set, so a large grouped
+  source realizes every row.
 
 ## net472 accessibility API gaps
 
