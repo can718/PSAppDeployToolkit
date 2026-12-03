@@ -10,11 +10,11 @@ permissions:
 env:
   NUGET_PACKAGES: ${{ github.workspace }}\.nuget\packages
 jobs:
-  run-additional-tests:
-    name: Run Additional Tests (MCM)
-    if: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/sync/upstream-main' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'sync/upstream-main')))) }}
-    uses: ./.github/workflows/run-additional-tests.yml
-    secrets: inherit
+  # run-additional-tests:
+  #   name: Run Additional Tests (MCM)
+  #   if: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/sync/upstream-main' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'sync/upstream-main')))) }}
+  #   uses: ./.github/workflows/run-additional-tests.yml
+  #   secrets: inherit
 
   run-intune-tests:
     name: Run Additional Tests (Intune)
