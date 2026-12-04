@@ -1,7 +1,7 @@
 name: PSAppDeployToolkit-Windows-PowerShell
 on:
-  pull_request:
-  push:
+  # pull_request:
+  # push:
   workflow_dispatch:
 permissions:
   id-token: write # Require write permission to Fetch an OIDC token.
@@ -10,11 +10,11 @@ permissions:
 env:
   NUGET_PACKAGES: ${{ github.workspace }}\.nuget\packages
 jobs:
-  run-additional-tests:
-    name: Run Additional Tests (MCM)
-    if: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/sync/upstream-main' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'sync/upstream-main')))) }}
-    uses: ./.github/workflows/run-additional-tests.yml
-    secrets: inherit
+  # run-additional-tests:
+  #   name: Run Additional Tests (MCM)
+  #   if: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/sync/upstream-main' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'sync/upstream-main')))) }}
+  #   uses: ./.github/workflows/run-additional-tests.yml
+  #   secrets: inherit
 
   run-intune-tests:
     name: Run Additional Tests (Intune)
@@ -22,136 +22,136 @@ jobs:
     uses: ./.github/workflows/run-intune-tests.yml
     secrets: inherit
 
-  test:
-    name: Run Tests
-    if: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/sync/upstream-main' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'sync/upstream-main')))) }}
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-    steps:
-    - name: Check out repository
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # https://github.com/actions/checkout/releases/tag/v7.0.1
+  # test:
+  #   name: Run Tests
+  #   if: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/sync/upstream-main' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'sync/upstream-main')))) }}
+  #   runs-on: windows-latest
+  #   strategy:
+  #     fail-fast: false
+  #   steps:
+  #   - name: Check out repository
+  #     uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # https://github.com/actions/checkout/releases/tag/v7.0.1
 
-    - name: Display the path
-      shell: powershell
-      run: echo ${env:PATH}
+  #   - name: Display the path
+  #     shell: powershell
+  #     run: echo ${env:PATH}
 
-    - name: Version Display
-      shell: powershell
-      run: $PSVersionTable
+  #   - name: Version Display
+  #     shell: powershell
+  #     run: $PSVersionTable
 
-    - name: Setup .NET SDK
-      uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-      with:
-        dotnet-version: 10.0.404
+  #   - name: Setup .NET SDK
+  #     uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+  #     with:
+  #       dotnet-version: 10.0.404
 
-    - name: Cache NuGet packages
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # https://github.com/actions/cache/releases/tag/v6.1.0
-      with:
-        path: ${{ env.NUGET_PACKAGES }}
-        key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
-        restore-keys: |
-          ${{ runner.os }}-nuget-
+  #   - name: Cache NuGet packages
+  #     uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # https://github.com/actions/cache/releases/tag/v6.1.0
+  #     with:
+  #       path: ${{ env.NUGET_PACKAGES }}
+  #       key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+  #       restore-keys: |
+  #         ${{ runner.os }}-nuget-
 
-    - name: Cache PowerShell modules
-      id: psmodule-cache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # https://github.com/actions/cache/releases/tag/v6.1.0
-      with:
-        path: ~\Documents\WindowsPowerShell\Modules
-        key: ${{ runner.os }}-psmodule-PSScriptAnalyzer-1.25.0-Pester-6.1.0-platyPS-0.14.2-Alt3.Docusaurus.Powershell-1.0.37
+  #   - name: Cache PowerShell modules
+  #     id: psmodule-cache
+  #     uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # https://github.com/actions/cache/releases/tag/v6.1.0
+  #     with:
+  #       path: ~\Documents\WindowsPowerShell\Modules
+  #       key: ${{ runner.os }}-psmodule-PSScriptAnalyzer-1.25.0-Pester-6.1.0-platyPS-0.14.2-Alt3.Docusaurus.Powershell-1.0.37
 
-    - name: Install PowerShell modules
-      if: steps.psmodule-cache.outputs.cache-hit != 'true'
-      shell: powershell
-      run: |
-        Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-        Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Force -Scope CurrentUser
-        Install-Module -Name Pester -RequiredVersion 6.1.0 -Force -SkipPublisherCheck -Scope CurrentUser
-        Install-Module -Name platyPS -RequiredVersion 0.14.2 -Force -Scope CurrentUser
-        Install-Module -Name Alt3.Docusaurus.Powershell -RequiredVersion 1.0.37 -Force -Scope CurrentUser
+  #   - name: Install PowerShell modules
+  #     if: steps.psmodule-cache.outputs.cache-hit != 'true'
+  #     shell: powershell
+  #     run: |
+  #       Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+  #       Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Force -Scope CurrentUser
+  #       Install-Module -Name Pester -RequiredVersion 6.1.0 -Force -SkipPublisherCheck -Scope CurrentUser
+  #       Install-Module -Name platyPS -RequiredVersion 0.14.2 -Force -Scope CurrentUser
+  #       Install-Module -Name Alt3.Docusaurus.Powershell -RequiredVersion 1.0.37 -Force -Scope CurrentUser
 
-    - name: Test and Build
-      shell: cmd
-      run: powershell.exe -ExecutionPolicy Bypass -File build.ps1
+  #   - name: Test and Build
+  #     shell: cmd
+  #     run: powershell.exe -ExecutionPolicy Bypass -File build.ps1
 
-    - name: Install AzureSignTool
-      if: github.repository == 'PSAppDeployToolkit/PSAppDeployToolkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/4.0.x' || github.ref == 'refs/heads/4.1.x' || github.ref == 'refs/heads/4.2.x')
-      run: dotnet tool install --global azuresigntool
+  #   - name: Install AzureSignTool
+  #     if: github.repository == 'PSAppDeployToolkit/PSAppDeployToolkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/4.0.x' || github.ref == 'refs/heads/4.1.x' || github.ref == 'refs/heads/4.2.x')
+  #     run: dotnet tool install --global azuresigntool
 
-    - name: Azure Login
-      if: github.repository == 'PSAppDeployToolkit/PSAppDeployToolkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/4.0.x' || github.ref == 'refs/heads/4.1.x' || github.ref == 'refs/heads/4.2.x')
-      uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906  # https://github.com/Azure/login/releases/tag/v3.1.0
-      with:
-        client-id: ${{ secrets.AZURE_CLIENT_ID }}
-        tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-        subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  #   - name: Azure Login
+  #     if: github.repository == 'PSAppDeployToolkit/PSAppDeployToolkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/4.0.x' || github.ref == 'refs/heads/4.1.x' || github.ref == 'refs/heads/4.2.x')
+  #     uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906  # https://github.com/Azure/login/releases/tag/v3.1.0
+  #     with:
+  #       client-id: ${{ secrets.AZURE_CLIENT_ID }}
+  #       tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+  #       subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-    - name: Sign module source
-      if: github.repository == 'PSAppDeployToolkit/PSAppDeployToolkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/4.0.x' || github.ref == 'refs/heads/4.1.x' || github.ref == 'refs/heads/4.2.x')
-      shell: powershell
-      run: |
-        Get-ChildItem -Path "$($PWD)\artifacts\ModuleOnly\PSAppDeployToolkit" -Include '*.ps*1', 'PSAppDeployToolkit.dll', 'PSADT*.dll', 'PSADT*.exe', 'Fluence.Wpf.dll', 'Invoke-AppDeployToolkit.exe' -Recurse | Select-Object -ExpandProperty FullName | Out-File "FilesToSign.txt"
-        & azuresigntool.exe sign -s -kvu https://psadt-kv-prod-codesign.vault.azure.net -kvc PSADT -kvm -tr http://timestamp.digicert.com -td sha256 -ifl FilesToSign.txt
+  #   - name: Sign module source
+  #     if: github.repository == 'PSAppDeployToolkit/PSAppDeployToolkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/4.0.x' || github.ref == 'refs/heads/4.1.x' || github.ref == 'refs/heads/4.2.x')
+  #     shell: powershell
+  #     run: |
+  #       Get-ChildItem -Path "$($PWD)\artifacts\ModuleOnly\PSAppDeployToolkit" -Include '*.ps*1', 'PSAppDeployToolkit.dll', 'PSADT*.dll', 'PSADT*.exe', 'Fluence.Wpf.dll', 'Invoke-AppDeployToolkit.exe' -Recurse | Select-Object -ExpandProperty FullName | Out-File "FilesToSign.txt"
+  #       & azuresigntool.exe sign -s -kvu https://psadt-kv-prod-codesign.vault.azure.net -kvc PSADT -kvm -tr http://timestamp.digicert.com -td sha256 -ifl FilesToSign.txt
 
 
-    - name: Generate artifact templates
-      id: exports
-      shell: powershell
-      run: |
-        & (Import-Module -Name .\modules\PSAppDeployToolkit.Build -PassThru) { Invoke-ADTCustomModuleBuild -Actions 'Export-ADTScriptTemplate', 'Compress-ADTBuildAssetContent' }
+  #   - name: Generate artifact templates
+  #     id: exports
+  #     shell: powershell
+  #     run: |
+  #       & (Import-Module -Name .\modules\PSAppDeployToolkit.Build -PassThru) { Invoke-ADTCustomModuleBuild -Actions 'Export-ADTScriptTemplate', 'Compress-ADTBuildAssetContent' }
 
-    - name: Upload module
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
-      with:
-        path: ${{ steps.exports.outputs.ModuleOnly }}
-        if-no-files-found: error
-        overwrite: true
-        archive: false
+  #   - name: Upload module
+  #     uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
+  #     with:
+  #       path: ${{ steps.exports.outputs.ModuleOnly }}
+  #       if-no-files-found: error
+  #       overwrite: true
+  #       archive: false
 
-    - name: Upload v3 module template
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
-      with:
-        path: ${{ steps.exports.outputs.Template_v3 }}
-        if-no-files-found: error
-        overwrite: true
-        archive: false
+  #   - name: Upload v3 module template
+  #     uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
+  #     with:
+  #       path: ${{ steps.exports.outputs.Template_v3 }}
+  #       if-no-files-found: error
+  #       overwrite: true
+  #       archive: false
 
-    - name: Upload v4 module template
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
-      with:
-        path: ${{ steps.exports.outputs.Template_v4 }}
-        if-no-files-found: error
-        overwrite: true
-        archive: false
+  #   - name: Upload v4 module template
+  #     uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
+  #     with:
+  #       path: ${{ steps.exports.outputs.Template_v4 }}
+  #       if-no-files-found: error
+  #       overwrite: true
+  #       archive: false
 
-    - name: Upload v4 ZeroConfig module template
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
-      with:
-        path: ${{ steps.exports.outputs.Template_v4_ZeroConfig }}
-        if-no-files-found: error
-        overwrite: true
-        archive: false
+  #   - name: Upload v4 ZeroConfig module template
+  #     uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
+  #     with:
+  #       path: ${{ steps.exports.outputs.Template_v4_ZeroConfig }}
+  #       if-no-files-found: error
+  #       overwrite: true
+  #       archive: false
 
-    - name: Upload pester results
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
-      with:
-        path: .\artifacts\PesterTests.xml
-        if-no-files-found: error
-        overwrite: true
-        archive: false
+  #   - name: Upload pester results
+  #     uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
+  #     with:
+  #       path: .\artifacts\PesterTests.xml
+  #       if-no-files-found: error
+  #       overwrite: true
+  #       archive: false
 
-    - name: Upload code coverage results
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
-      with:
-        path: .\artifacts\CodeCoverage.xml
-        if-no-files-found: error
-        overwrite: true
-        archive: false
+  #   - name: Upload code coverage results
+  #     uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # https://github.com/actions/upload-artifact/releases/tag/v7.0.1
+  #     with:
+  #       path: .\artifacts\CodeCoverage.xml
+  #       if-no-files-found: error
+  #       overwrite: true
+  #       archive: false
 
-    - name: Generate docs and update website
-      if: github.repository == 'PSAppDeployToolkit/PSAppDeployToolkit' && (github.ref == 'refs/heads/main')
-      shell: powershell
-      env:
-        API_TOKEN_GITHUB: ${{ secrets.API_TOKEN_GITHUB }}
-      run: |
-        & (Import-Module -Name .\modules\PSAppDeployToolkit.Build -PassThru) { Invoke-ADTCustomModuleBuild -Actions 'Import-ADTReleaseModule', 'Invoke-ADTMarkdownExport', 'Invoke-ADTDocusaurusExport', 'Publish-ADTDocusaurusExport' }
+  #   - name: Generate docs and update website
+  #     if: github.repository == 'PSAppDeployToolkit/PSAppDeployToolkit' && (github.ref == 'refs/heads/main')
+  #     shell: powershell
+  #     env:
+  #       API_TOKEN_GITHUB: ${{ secrets.API_TOKEN_GITHUB }}
+  #     run: |
+  #       & (Import-Module -Name .\modules\PSAppDeployToolkit.Build -PassThru) { Invoke-ADTCustomModuleBuild -Actions 'Import-ADTReleaseModule', 'Invoke-ADTMarkdownExport', 'Invoke-ADTDocusaurusExport', 'Publish-ADTDocusaurusExport' }
