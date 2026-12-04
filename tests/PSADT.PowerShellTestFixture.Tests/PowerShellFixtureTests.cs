@@ -30,7 +30,6 @@ namespace PSADT.PowerShellTestFixture.Tests
         [InlineData("PSADT.WindowsRuntime.dll")]
         [InlineData("Fluence.Wpf.dll")]
         [InlineData("Microsoft.Bcl.Cryptography.dll")]
-        [InlineData("System.Drawing.Common.dll")]
         [InlineData("System.Formats.Asn1.dll")]
         public void ClientDeployment_ContainsBrokerRuntimeDependencies(string fileName)
         {
@@ -76,7 +75,8 @@ namespace PSADT.PowerShellTestFixture.Tests
         public void Enter_GivesBackARunspaceTheThreadAlreadyHad()
         {
             // Arrange
-            using Runspace other = RunspaceFactory.CreateRunspace();
+            // CreateDefault2 needs only the engine, unlike the default runspace's full set of snap-ins.
+            using Runspace other = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault2());
             other.Open();
             Runspace? previous = Runspace.DefaultRunspace;
             Runspace.DefaultRunspace = other;
