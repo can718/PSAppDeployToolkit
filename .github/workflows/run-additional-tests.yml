@@ -583,6 +583,8 @@ jobs:
       timeout-minutes: 90
       shell: pwsh
       env:
+        # Temporary: Keep NuGet audit warnings visible without failing the build until upstream updates affected packages.
+        WarningsNotAsErrors: 'NU1901;NU1902;NU1903;NU1904'
         TestTfmsInParallel: 'false'
         # TEMPORARY: Remove these MTP diagnostics after this test run completes and the logs are downloaded.
         TESTINGPLATFORM_DIAGNOSTIC: '1'

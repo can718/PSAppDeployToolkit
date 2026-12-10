@@ -484,6 +484,8 @@ jobs:
       timeout-minutes: 90
       shell: pwsh
       env:
+        # Temporary: Keep NuGet audit warnings visible without failing the build until upstream updates affected packages.
+        WarningsNotAsErrors: 'NU1901;NU1902;NU1903;NU1904'
         TestTfmsInParallel: 'false'
       run: |
         $buildStart = Get-Date
