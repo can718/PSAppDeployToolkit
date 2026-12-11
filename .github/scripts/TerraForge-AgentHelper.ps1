@@ -2071,7 +2071,7 @@ function Invoke-TFStartTestRun
         -ApiBaseUrl  $ApiBaseUrl `
         -AccessToken $accessToken `
         -Action      'Start' `
-        -MachineId   $env:COMPUTERNAME `
+        -MachineId   (Get-MachineId) `
         -ConfigName  $ConfigName `
         -AdoBuildId  $AdoBuildId `
         -Product     $Product `

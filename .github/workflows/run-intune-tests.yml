@@ -19,7 +19,7 @@ jobs:
       TERRAFORGE_CERTIFICATEAPPLICATIONCLIENTID: ${{ secrets.TERRAFORGE_CERTIFICATEAPPLICATIONCLIENTID || vars.TERRAFORGE_CERTIFICATEAPPLICATIONCLIENTID }}
       TERRAFORGE_CERTIFICATENAME: ${{ secrets.TERRAFORGE_CERTIFICATENAME || vars.TERRAFORGE_CERTIFICATENAME }}
       TERRAFORGE_TENANTID: ${{ secrets.TERRAFORGE_TENANTID || vars.TERRAFORGE_TENANTID }}
-      TERRAFORGE_CONFIG_NAME: ${{ vars.TERRAFORGE_INTUNE_CONFIG_NAME || 'Intune (Github)-Agent' || 'Intune (Github) Lab-Agent' }}
+      TERRAFORGE_CONFIG_NAME: ${{'Intune (Github) Lab-Agent' || vars.TERRAFORGE_INTUNE_CONFIG_NAME || 'Intune (Github)-Agent' }}
       TERRAFORGE_API_BASE_URL: ${{ vars.TERRAFORGE_API_BASE_URL }}
       TERRAFORGE_API_KEY_SECRET: ${{ vars.TERRAFORGE_API_KEY_SECRET }}
     steps:
@@ -67,7 +67,7 @@ jobs:
       TERRAFORGE_TENANTID: ${{ secrets.TERRAFORGE_TENANTID || vars.TERRAFORGE_TENANTID }}
       TERRAFORGE_API_BASE_URL: ${{ vars.TERRAFORGE_API_BASE_URL }}
       TERRAFORGE_API_KEY_SECRET: ${{ vars.TERRAFORGE_API_KEY_SECRET }}
-      TERRAFORGE_CONFIG_NAME: ${{ vars.TERRAFORGE_INTUNE_CONFIG_NAME || 'Intune (Github)-Agent' }}
+      TERRAFORGE_CONFIG_NAME: ${{ 'Intune (Github) Lab-Agent' || vars.TERRAFORGE_INTUNE_CONFIG_NAME || 'Intune (Github)-Agent' }}
       AAD_USER_CODE: ${{ secrets.AAD_USER_CODE }}
       TEST_TENANTID: ${{ vars.TEST_TENANTID }}
       TEST_CLIENTID: ${{ vars.TEST_CLIENTID }}
@@ -484,6 +484,8 @@ jobs:
       timeout-minutes: 90
       shell: pwsh
       env:
+        # Temporary: Keep NuGet audit warnings visible without failing the build until upstream updates affected packages.
+        WarningsNotAsErrors: 'NU1901;NU1902;NU1903;NU1904'
         TestTfmsInParallel: 'false'
       run: |
         $buildStart = Get-Date
