@@ -1,0 +1,79 @@
+name: Run Deployment Tests (MCM and Intune)
+
+on:
+  workflow_dispatch:
+    inputs:
+      DownloadFromUpstream:
+        description: Download upstream V3/V4 templates instead of building them locally
+        type: boolean
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ inputs.DownloadFromUpstream && 'upstream-deployment-tests' || format('local-deployment-tests-{0}', github.run_id) }}
+
+jobs:
+  select-upstream-templates:
+    if: ${{ inputs.DownloadFromUpstream }}
+    runs-on: windows-latest
+    outputs:
+      metadata: ${{ steps.select.outputs.metadata }}
+      marker: ${{ steps.select.outputs.marker }}
+      should-test: ${{ steps.select.outputs.should-test }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - name: Select latest unexpired V3 and V4 templates
+        id: select
+        shell: pwsh
+        env:
+          UPSTREAM_TOKEN: ${{ secrets.API_TOKEN_GITHUB || secrets.SYNC_PR_PAT || github.token }}
+          WORKFLOW_TOKEN: ${{ github.token }}
+          RETEST_PASSED_UPSTREAM_TEMPLATES: ${{ vars.RETEST_PASSED_UPSTREAM_TEMPLATES }}
+        run: ./.github/scripts/Select-UpstreamTemplates.ps1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: upstream-template-selection
+          path: upstream-templates.json
+          if-no-files-found: error
+          overwrite: true
+
+  run-additional-tests:
+    name: Run Additional Tests (MCM)
+    needs: select-upstream-templates
+    if: ${{ !cancelled() && (!inputs.DownloadFromUpstream || (needs.select-upstream-templates.result == 'success' && needs.select-upstream-templates.outputs.should-test == 'true')) }}
+    uses: ./.github/workflows/run-additional-tests.yml
+    with:
+      DownloadFromUpstream: ${{ inputs.DownloadFromUpstream }}
+      UpstreamTemplates: ${{ needs.select-upstream-templates.outputs.metadata }}
+    secrets: inherit
+
+  run-intune-tests:
+    name: Run Additional Tests (Intune)
+    needs: select-upstream-templates
+    if: ${{ !cancelled() && (!inputs.DownloadFromUpstream || (needs.select-upstream-templates.result == 'success' && needs.select-upstream-templates.outputs.should-test == 'true')) }}
+    uses: ./.github/workflows/run-intune-tests.yml
+    with:
+      DownloadFromUpstream: ${{ inputs.DownloadFromUpstream }}
+      UpstreamTemplates: ${{ needs.select-upstream-templates.outputs.metadata }}
+    secrets: inherit
+
+  record-upstream-pass:
+    needs: [select-upstream-templates, run-additional-tests, run-intune-tests]
+    if: ${{ inputs.DownloadFromUpstream && needs.run-additional-tests.result == 'success' && needs.run-intune-tests.result == 'success' }}
+    runs-on: windows-latest
+    steps:
+      - name: Write tested template metadata
+        shell: pwsh
+        env:
+          UPSTREAM_TEMPLATES: ${{ needs.select-upstream-templates.outputs.metadata }}
+        run: $env:UPSTREAM_TEMPLATES | Set-Content -LiteralPath upstream-templates.json -Encoding utf8
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ needs.select-upstream-templates.outputs.marker }}
+          path: upstream-templates.json
+          if-no-files-found: error
+          overwrite: true

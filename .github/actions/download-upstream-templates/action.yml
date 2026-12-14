@@ -1,0 +1,61 @@
+name: Download upstream deployment templates
+description: Download, verify, and extract the selected upstream V3 and V4 templates
+inputs:
+  github-token:
+    description: Token with read access to the upstream workflow artifacts
+    required: true
+  metadata:
+    description: Selected upstream template metadata as JSON
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Download upstream V3 and V4 templates
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # https://github.com/actions/download-artifact/releases/tag/v8.0.1
+      with:
+        artifact-ids: ${{ join(fromJSON(inputs.metadata).artifacts.*.id, ',') }}
+        path: artifacts\UpstreamTemplates
+        merge-multiple: true
+        github-token: ${{ inputs.github-token }}
+        repository: PSAppDeployToolkit/PSAppDeployToolkit
+        run-id: ${{ fromJSON(inputs.metadata).run_id }}
+
+    - name: Extract upstream V3 and V4 templates
+      shell: pwsh
+      env:
+        UPSTREAM_TEMPLATES: ${{ inputs.metadata }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $downloadRoot = Join-Path $env:GITHUB_WORKSPACE 'artifacts\UpstreamTemplates'
+        $sevenZip = Get-Command 7z.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+        if (-not $sevenZip) {
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+        }
+        if (-not (Test-Path -LiteralPath $sevenZip)) {
+          throw "7-Zip executable not found: $sevenZip"
+        }
+
+        $selection = ConvertFrom-Json -InputObject $env:UPSTREAM_TEMPLATES
+        foreach ($template in $selection.artifacts) {
+          if ($template.name -notmatch '^PSAppDeployToolkit_Template_(v[34])__main_\d{4}-\d{2}-\d{2}T\d{6}Z_[0-9a-f]{7,40}\.7z$') {
+            throw "Unexpected upstream template name: $($template.name)"
+          }
+          $destination = Join-Path $env:GITHUB_WORKSPACE "artifacts\Template_$($Matches[1])"
+          $archivePath = Join-Path $downloadRoot $template.name
+          if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) {
+            throw "Downloaded template archive not found: $archivePath"
+          }
+
+          $actualDigest = 'sha256:' + (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualDigest -ne $template.digest) {
+            throw "Template archive checksum mismatch for [$($template.name)]. Expected [$($template.digest)], received [$actualDigest]."
+          }
+          Write-Output "Verified $($template.name) | Created: $($template.created_at) | Digest: $actualDigest"
+
+          Remove-Item -LiteralPath $destination -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $destination -Force | Out-Null
+          & $sevenZip x $archivePath "-o$destination" -y
+          if ($LASTEXITCODE -ne 0) {
+            throw "7-Zip failed to extract [$($template.name)] with exit code [$LASTEXITCODE]."
+          }
+        }
