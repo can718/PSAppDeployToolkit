@@ -2,6 +2,14 @@ name: Run Additional Tests (Reusable)
 
 on:
   workflow_call:
+    inputs:
+      DownloadFromUpstream:
+        description: Download upstream V3/V4 templates instead of building them locally
+        type: boolean
+        default: false
+      UpstreamTemplates:
+        description: Selected upstream template metadata as JSON
+        type: string
 
 env:
   NUGET_PACKAGES: ${{ github.workspace }}\.nuget\packages
@@ -319,6 +327,7 @@ jobs:
       run: $PSVersionTable
 
     - name: Install .NET 8 and 10 SDKs
+      if: ${{ !inputs.DownloadFromUpstream }}
       id: setup-dotnet
       uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9  # https://github.com/actions/setup-dotnet/releases/tag/v4.3.1
       with:
@@ -326,6 +335,7 @@ jobs:
         global-json-file: global.json
 
     - name: Cache NuGet packages
+      if: ${{ !inputs.DownloadFromUpstream }}
       id: cache-nuget
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # https://github.com/actions/cache/releases/tag/v5.0.5
       with:
@@ -537,6 +547,7 @@ jobs:
         '@
 
     - name: Configure NuGet source
+      if: ${{ !inputs.DownloadFromUpstream }}
       id: configure-nuget
       shell: pwsh
       run: |
@@ -545,6 +556,7 @@ jobs:
         dotnet nuget list source
 
     - name: Build (minimal - Clean, DotNet, Build)
+      if: ${{ !inputs.DownloadFromUpstream }}
       id: build
       timeout-minutes: 90
       shell: pwsh
@@ -638,6 +650,7 @@ jobs:
         "build_duration=$($mins)m $($secs)s" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
     - name: Generate artifact templates
+      if: ${{ !inputs.DownloadFromUpstream }}
       id: exports
       shell: pwsh
       run: |
@@ -649,6 +662,13 @@ jobs:
         $secs = [int]($duration.TotalSeconds % 60)
         if ($mins -eq 0 -and $secs -eq 0) { $secs = 1 }
         "exports_duration=$($mins)m $($secs)s" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+    - name: Download and extract upstream V3 and V4 templates
+      if: ${{ inputs.DownloadFromUpstream }}
+      uses: ./.github/actions/download-upstream-templates
+      with:
+        github-token: ${{ secrets.API_TOKEN_GITHUB || secrets.SYNC_PR_PAT || github.token }}
+        metadata: ${{ inputs.UpstreamTemplates }}
 
     - name: Prepare PSADT templates for deployment test
       id: template-prep
