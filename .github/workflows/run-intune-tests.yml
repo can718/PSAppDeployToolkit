@@ -1617,7 +1617,7 @@ jobs:
   notify-teams:
     name: Notify Teams (Intune)
     needs: [run-intune-tests, result-summary]
-    if: ${{ always() }}
+    if: ${{ false }}
     uses: ./.github/workflows/notify_teams.yml
     with:
       job_status:        ${{ needs.run-intune-tests.result || 'failed' }}

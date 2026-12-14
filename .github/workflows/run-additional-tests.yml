@@ -1852,7 +1852,7 @@ jobs:
   notify-teams:
     name: Notify Teams (SCCM Tests)
     needs: [run-additional-tests, result-summary]
-    if: ${{ always() }}
+    if: ${{ false }}
     uses: ./.github/workflows/notify_teams.yml
     with:
       job_status:     ${{ needs.run-additional-tests.result || 'failed' }}
