@@ -1,6 +1,9 @@
 name: Run Deployment Tests (MCM and Intune)
 
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
   workflow_dispatch:
     inputs:
       DownloadFromUpstream:
@@ -44,20 +47,26 @@ jobs:
   run-additional-tests:
     name: Run Additional Tests (MCM)
     needs: select-upstream-templates
-    if: ${{ !cancelled() && (!inputs.DownloadFromUpstream || (needs.select-upstream-templates.result == 'success' && needs.select-upstream-templates.outputs.should-test == 'true')) }}
+    if: >-
+      ${{ !cancelled() &&
+          (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          (!inputs.DownloadFromUpstream || (needs.select-upstream-templates.result == 'success' && needs.select-upstream-templates.outputs.should-test == 'true')) }}
     uses: ./.github/workflows/run-additional-tests.yml
     with:
-      DownloadFromUpstream: ${{ inputs.DownloadFromUpstream }}
+      DownloadFromUpstream: ${{ inputs.DownloadFromUpstream == true }}
       UpstreamTemplates: ${{ needs.select-upstream-templates.outputs.metadata }}
     secrets: inherit
 
   run-intune-tests:
     name: Run Additional Tests (Intune)
     needs: select-upstream-templates
-    if: ${{ !cancelled() && (!inputs.DownloadFromUpstream || (needs.select-upstream-templates.result == 'success' && needs.select-upstream-templates.outputs.should-test == 'true')) }}
+    if: >-
+      ${{ !cancelled() &&
+          (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          (!inputs.DownloadFromUpstream || (needs.select-upstream-templates.result == 'success' && needs.select-upstream-templates.outputs.should-test == 'true')) }}
     uses: ./.github/workflows/run-intune-tests.yml
     with:
-      DownloadFromUpstream: ${{ inputs.DownloadFromUpstream }}
+      DownloadFromUpstream: ${{ inputs.DownloadFromUpstream == true }}
       UpstreamTemplates: ${{ needs.select-upstream-templates.outputs.metadata }}
     secrets: inherit
 
