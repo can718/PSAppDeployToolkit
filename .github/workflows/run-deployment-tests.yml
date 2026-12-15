@@ -17,11 +17,18 @@ permissions:
   actions: read
 
 concurrency:
-  group: ${{ inputs.DownloadFromUpstream && 'upstream-deployment-tests' || format('local-deployment-tests-{0}', github.run_id) }}
+  group: >-
+    ${{ (inputs.DownloadFromUpstream ||
+         (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+          vars.DEPLOYMENT_TESTS_DOWNLOAD_FROM_UPSTREAM != '0')) &&
+        'upstream-deployment-tests' || format('local-deployment-tests-{0}', github.run_id) }}
 
 jobs:
   select-upstream-templates:
-    if: ${{ inputs.DownloadFromUpstream }}
+    if: >-
+      ${{ inputs.DownloadFromUpstream ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+           vars.DEPLOYMENT_TESTS_DOWNLOAD_FROM_UPSTREAM != '0') }}
     runs-on: windows-latest
     outputs:
       metadata: ${{ steps.select.outputs.metadata }}
@@ -50,10 +57,11 @@ jobs:
     if: >-
       ${{ !cancelled() &&
           (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          (!inputs.DownloadFromUpstream || (needs.select-upstream-templates.result == 'success' && needs.select-upstream-templates.outputs.should-test == 'true')) }}
+          (needs.select-upstream-templates.result == 'skipped' ||
+           (needs.select-upstream-templates.result == 'success' && needs.select-upstream-templates.outputs.should-test == 'true')) }}
     uses: ./.github/workflows/run-additional-tests.yml
     with:
-      DownloadFromUpstream: ${{ inputs.DownloadFromUpstream == true }}
+      DownloadFromUpstream: ${{ needs.select-upstream-templates.result == 'success' }}
       UpstreamTemplates: ${{ needs.select-upstream-templates.outputs.metadata }}
     secrets: inherit
 
@@ -63,16 +71,19 @@ jobs:
     if: >-
       ${{ !cancelled() &&
           (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          (!inputs.DownloadFromUpstream || (needs.select-upstream-templates.result == 'success' && needs.select-upstream-templates.outputs.should-test == 'true')) }}
+          (needs.select-upstream-templates.result == 'skipped' ||
+           (needs.select-upstream-templates.result == 'success' && needs.select-upstream-templates.outputs.should-test == 'true')) }}
     uses: ./.github/workflows/run-intune-tests.yml
     with:
-      DownloadFromUpstream: ${{ inputs.DownloadFromUpstream == true }}
+      DownloadFromUpstream: ${{ needs.select-upstream-templates.result == 'success' }}
       UpstreamTemplates: ${{ needs.select-upstream-templates.outputs.metadata }}
     secrets: inherit
 
   record-upstream-pass:
     needs: [select-upstream-templates, run-additional-tests, run-intune-tests]
-    if: ${{ inputs.DownloadFromUpstream && needs.run-additional-tests.result == 'success' && needs.run-intune-tests.result == 'success' }}
+    if: >-
+      ${{ needs.select-upstream-templates.result == 'success' &&
+          needs.run-additional-tests.result == 'success' && needs.run-intune-tests.result == 'success' }}
     runs-on: windows-latest
     steps:
       - name: Write tested template metadata
